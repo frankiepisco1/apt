@@ -1,36 +1,51 @@
 # Sites from HPD's "Find Affordable Housing Re-Rentals" page:
 # https://www.nyc.gov/site/hpd/services-and-information/find-affordable-housing-re-rentals.page
 #
-# js: true      -> page is built by JavaScript, so open it in a real (headless) browser
-# enabled: false -> skipped (see note)
+# How a site is read (first that works wins):
+#   feed:          the site's own data feed (JSON API, WordPress /wp-json/, inline data),
+#                  read with plain requests. Gives address / size / rent / set-aside / link.
+#                  If the feed breaks, the page HTML below is read instead.
+#   url:           the page HTML, read with plain requests
+#   js: true       page is built by JavaScript: open it in a headless browser
+#   browser: false never use the browser (it only hits a bot check there)
+#   cards: <css>   one listing per matching element on the page
+#   hints:         text -> borough, for feeds whose addresses don't say the borough
+#   enabled: false skipped (see note)
+# Changing a site's feed/url/cards makes it re-learn that site silently (no old listings as "new").
 # Add a site: copy a block, give it a name and url. Remove one: set enabled: false.
 
 sites:
   # --- Agency re-rental lists ---
   - name: HDC re-rentals
     url: https://www.nychdc.com/find-re-rentals
+    feed: {type: hdc, url: "https://www.nychdc.com/api/re-rentals"}
   - name: NYS HCR affordable housing
     url: https://hcr.ny.gov/find-affordable-housing
+    enabled: false
+    note: Cloudflare bot check blocks every automated read (plain requests, GitHub and a real headless browser). Check it by hand now and then.
 
   # --- Property managers and marketing agents ---
   - name: ACJ International Realty
-    url: https://www.acjinternationalrealty.com/affordable-re-rentals
+    url: https://acjinternationalrealty.com/affordable-re-rentals   # the www. address redirects to the homepage
   - name: Affordable for New York
     url: https://afny.org/re-rentals
+    feed: {type: iafford, url: "https://api.iafford.webaryco.com/v2/projects/mini_lotteries/"}   # same feed as iAfford; alerts once
   - name: Bronx Pro Group
     url: https://bronxprogroup.com/apartments
     enabled: false
     note: Bronx-only buildings
   - name: CGMR Compliance
-    url: https://cgmrcompliance.com/housing-opportunities
+    url: https://cgmrcompliance.com/housing-opportunities-1   # old /housing-opportunities is a 404
   - name: Clinton Management
     url: https://www.clintonmanagement.com/availabilities/affordable/
   - name: Fifth Avenue Committee
     url: https://fifthave.org/re-rental-availabilities/
+    cards: ".grid_section-col"          # one unit card each (the WP page API has no unit data)
   - name: Housing Partnership
     url: https://housingpartnership.com/what-we-do/current-vacancies/
   - name: iAfford
     url: https://iaffordny.com/re-rentals
+    feed: {type: iafford, url: "https://api.iafford.webaryco.com/v2/projects/mini_lotteries/"}
   - name: Infinite Horizons
     url: https://ihrerentals.com/
   - name: Ibis Advisors
@@ -47,19 +62,24 @@ sites:
   - name: MHANY
     url: https://www.mutualhousingny.org/affordable-re-rental-units
   - name: Micki Garcia Realty
-    url: https://www.mickigarciarealty.com/
+    url: https://www.mickigarciarealty.com/portfolio   # homepage only shows 2 featured projects
   - name: MNS
     url: https://www.mns.com/affordable_units
   - name: Pronto Housing
     url: https://www.prontohousingrentals.com/
     js: true
+    feed: {type: pronto, url: "https://prontohousing.io/api/listings/search/?searchType=property"}   # nationwide; NY only kept
   - name: Reclaim HDFC
     url: https://sbmgmt.sitemanager.rentmanager.com/RECLAIMHDFC.aspx
+    # Was "blocked by bot check": a false alarm (page loads a reCAPTCHA script for its
+    # contact form). Plain HTML works. Its buildings are all in the Bronx.
   - name: Related (AHG Leasing)
     url: https://ahgleasing.com/
-    js: true
+    feed: {type: wp_page, url: "https://ahgleasing.com/wp-json/wp/v2/pages/6"}   # homepage via WordPress API; no browser needed
   - name: Reside New York
     url: https://residenewyork.com/property-status/open-market/
+    browser: false                      # page is behind a Cloudflare check; the API isn't
+    feed: {type: wp_posts, url: "https://residenewyork.com/wp-json/wp/v2/property?property-status=580,362"}   # open market + open to applications
   - name: RiseBoro (Woodlawn Senior)
     url: https://riseboro.org/housing/woodlawn-senior-living/
     enabled: false
@@ -70,6 +90,8 @@ sites:
     note: StreetEasy blocks bots. Save the building in the StreetEasy app instead.
   - name: Settlement Housing Fund
     url: https://www.settlementhousingfund.org/find-housing/
+    browser: false                      # the browser gets a "confirm you are human" page; plain requests don't
+    feed: {type: wp_page, url: "https://www.settlementhousingfund.org/wp-json/wp/v2/pages?slug=find-housing"}
   - name: SJP Tax Consultants
     url: https://www.sjpny.com/affordable-rerentals
   - name: SOIS
@@ -79,8 +101,7 @@ sites:
   - name: St. Nicks Alliance
     url: https://stnicksalliance.org/get-help-affordable-housing/
   - name: Stanton Norfolk
-    url: https://east-village-homes-owner-llc.rentcafewebsite.com/
-    js: true
+    url: https://east-village-homes-owner-llc.rentcafewebsite.com/floorplans   # RentCafe floor plans + availability, plain HTML
   - name: Sterling23
     url: https://www.sterling23.com/?page=affordable
   - name: Tax Solute
@@ -89,12 +110,18 @@ sites:
   - name: Taxace NY
     url: https://www.taxaceny.com/projects-8
     js: true
+    feed: {type: inline_json, url: "https://taxace-ny.sites.tab.bot/available-units", var: "__TAXACE_UNITS__"}   # the iframe's unit list
   - name: TF Cornerstone
     url: https://tfc.com/about/affordable-re-rentals
+    feed: {type: tfc, url: "https://tfc.io/api/affordable-rerentals/"}
+    hints: {"Dean St": Brooklyn, "W 37th": Manhattan, "W 42nd": Manhattan, "E 57th": Manhattan,
+            "Center Blvd": Queens, "Malt Dr": Queens, "Jackson Ave": Queens}
   - name: The Bridge
     url: https://www.thebridgeny.org/news-and-media
   - name: Wavecrest Rentals
     url: https://wavecrestrentals.com/section.php?id=1
+    browser: false
+    feed: {type: html_rows, url: "https://wavecrestrentals.com/common/ajax/list.php", data: {section_id: 1}, link_base: "https://wavecrestrentals.com/"}
   - name: Your Neighborhood Housing
     url: https://yourneighborhoodhousing.com/
 

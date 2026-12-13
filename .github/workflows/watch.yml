@@ -6,10 +6,14 @@ on:
   workflow_dispatch:             # "Run workflow" button
     inputs:
       mode:
-        description: "normal = check sites, test = send a sample alert"
+        description: "normal = check sites, test = send a sample alert, baseline-report = re-read every site and send one fresh first-check report (nothing counted as new)"
         default: normal
         type: choice
-        options: [normal, test]
+        options: [normal, test, baseline-report]
+      dry_run:
+        description: "Dry run: print messages in the log, don't send or save anything"
+        default: false
+        type: boolean
 
 permissions:
   contents: write                # lets the job save what it has seen (state/state.json)
@@ -40,10 +44,11 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MODE: ${{ inputs.mode || 'normal' }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: python watcher.py
 
       - name: Save state
-        if: always()
+        if: always() && !inputs.dry_run
         run: |
           git config user.name "watcher-bot"
           git config user.email "watcher-bot@users.noreply.github.com"

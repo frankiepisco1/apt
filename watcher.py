@@ -3,23 +3,32 @@
 NYC affordable re-rental watcher.
 
 Every run (GitHub Actions, every ~15 min):
-  1. Opens each site in sites.yaml and pulls out its text and links.
-  2. Compares with what it has seen before (state/state.json).
-  3. New text that mentions vision/hearing units  -> loud Telegram alert.
-     New text in Brooklyn/Manhattan               -> silent alert (configurable).
+  1. Reads each site in sites.yaml. Where a site has a data feed (JSON API,
+     WordPress /wp-json/, inline data), it reads the feed with plain requests.
+     Otherwise (or if the feed breaks) it reads the page HTML, and only uses a
+     headless browser as a last resort.
+  2. Compares with what it has seen before (state/state.json). Memory is kept
+     per reading method, so when a site's method changes it re-baselines
+     silently instead of reporting old listings as new.
+  3. New listing that looks like a vision/hearing set-aside -> loud Telegram alert.
+     New listing in Brooklyn/Manhattan                       -> silent alert (configurable).
      New PDF links are downloaded and scanned the same way.
   4. Tracks failures per site and alerts if a site keeps failing.
-  5. Sends a daily heartbeat summary so you know it's alive.
+  5. Sends a daily check-in so you know it's alive.
 
 Env vars:
   TELEGRAM_BOT_TOKEN  (required unless DRY_RUN=1)
   TELEGRAM_CHAT_ID    (optional; found automatically on first run)
   MODE                normal | test | baseline-report   (default normal)
-  DRY_RUN=1           print messages instead of sending them
+                      baseline-report = re-read every site, send one fresh
+                      first-check report, count nothing as new.
+  DRY_RUN=1           print messages instead of sending them; don't save state
+  ONLY=a,b            only check sites whose name contains one of these (testing)
 """
 from __future__ import annotations
 
 import hashlib
+import html as htmllib
 import io
 import json
 import os
@@ -35,19 +44,39 @@ from zoneinfo import ZoneInfo
 import requests
 import yaml
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 ROOT = Path(__file__).resolve().parent
-STATE_FILE = ROOT / "state" / "state.json"
-MAX_SEEN = 8000            # remembered lines per site
+STATE_FILE = Path(os.environ.get("STATE_FILE") or ROOT / "state" / "state.json")
+PARSER_VERSION = "2"       # bump to silently re-baseline every site
+MAX_SEEN = 8000            # remembered keys per site and method
 MAX_PDFS_PER_SITE = 6      # new PDFs scanned per site per run
+THIN_LINES = 10            # an HTML page with fewer lines is probably not showing listings
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
-BLOCK_SIGNS = re.compile(r"access denied|attention required|verify you are (a )?human|"
-                         r"captcha|are you a robot|request blocked|403 forbidden", re.I)
+# Bot-check pages. Matched against VISIBLE text only (a normal page can load a
+# reCAPTCHA script for its contact form; that's not a block).
+BLOCK_SIGNS = re.compile(
+    r"access denied|attention required|verify(ing)? you are (a )?human|are you a robot|"
+    r"request blocked|performing security verification|just a moment\.\.\.|"
+    r"enable javascript and cookies to continue|confirm you are human|"
+    r"checking (if the site connection is secure|your browser)", re.I)
 NOISE = re.compile(r"©|copyright|all rights reserved|cookie|privacy policy|skip to (main )?content", re.I)
+CODEY = re.compile(r'":\s*["{\[]|\\[nrt"]|[{};]\s*$|^\s*[{\[]|function\s*\(|=>|</?[a-z]+[ >]')   # script/JSON leaking into text
 
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 MODE = os.environ.get("MODE", "normal").strip() or "normal"
+ONLY = [x.strip().lower() for x in os.environ.get("ONLY", "").split(",") if x.strip()]
+_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+
+
+def redact(text):
+    """Never let the bot token reach a log."""
+    text = str(text)
+    if _TOKEN:
+        text = text.replace(_TOKEN, "***")
+    return re.sub(r"bot\d+:[A-Za-z0-9_-]{20,}", "bot***", text)
 
 
 # ----------------------------------------------------------------- helpers
@@ -63,77 +92,188 @@ def load_state():
 
 
 def save_state(state):
+    if DRY_RUN and not os.environ.get("STATE_FILE"):
+        return
     STATE_FILE.parent.mkdir(exist_ok=True)
     STATE_FILE.write_text(json.dumps(state, indent=1, sort_keys=True), encoding="utf-8")
 
 
 def h(text):
-    return hashlib.sha1(text.lower().encode()).hexdigest()[:14]
+    return hashlib.sha1(str(text).lower().encode()).hexdigest()[:14]
+
+
+def esc(text):
+    return htmllib.escape(str(text or ""), quote=False)
+
+
+def a(url, label):
+    return f'<a href="{htmllib.escape(url, quote=True)}">{esc(label)}</a>'
+
+
+def clip(text, n=700):
+    text = str(text or "")
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + " …"
+
+
+def html_text(fragment):
+    return " ".join(BeautifulSoup(fragment or "", "html.parser").get_text(" ").split())
 
 
 def word_regex(words):
-    parts = [re.escape(w.lower()) for w in words if str(w).strip()]
+    parts = [re.escape(str(w).lower()) for w in words if str(w).strip()]
     if not parts:
         return re.compile(r"(?!x)x")
     return re.compile(r"(?<![a-z0-9])(" + "|".join(parts) + r")(?![a-z0-9])", re.I)
 
 
+# ----------------------------------------------------------------- matching
+DEFAULT_HOT = {
+    # Phrases: "/" also matches "&", "and", "or", "-"; a space also matches "-".
+    "phrases": ["hearing/vision", "vision/hearing", "hearing/visual", "visual/hearing",
+                "hearing/visually", "h/v", "v/h", "(vh)", "(hv)", "hearing impaired",
+                "hearing impairment", "hearing impairments", "visually impaired",
+                "vision impaired", "visual impairment", "visual impairments",
+                "vision impairment", "audio/visual", "hard of hearing", "deaf",
+                "low vision"],
+    "near_words": ["vision", "visual", "visually", "hearing", "blind", "sensory"],
+    "context_words": ["unit", "units", "apartment", "apartments", "set-aside", "set aside",
+                      "setaside", "accessible", "accessibility", "impaired", "impairment",
+                      "impairments", "disability", "disabilities", "disabled", "adapted",
+                      "adaptation", "adaptable"],
+    "window": 5,
+}
+
+
+def phrase_regex(phrase):
+    p = re.escape(phrase.lower())
+    p = p.replace("/", r"\s*(?:/|&|\band\b|\bor\b|-)\s*").replace(r"\ ", r"[\s-]+")
+    return re.compile(r"(?<![a-z0-9])" + p + r"(?![a-z0-9])", re.I)
+
+
 class Matcher:
     def __init__(self, cfg):
-        self.hot = word_regex(cfg.get("hot_keywords", []))
+        hot = {**DEFAULT_HOT, **(cfg.get("hot") or {})}
+        self.hot_phrases = [phrase_regex(p) for p in hot["phrases"]]
+        self.near = {w.lower() for w in hot["near_words"]}
+        ctx = [w.lower() for w in hot["context_words"]]
+        self.ctx_single = {w for w in ctx if not re.search(r"[\s-]", w)}
+        self.ctx_multi = [phrase_regex(w) for w in ctx if re.search(r"[\s-]", w)]
+        self.window = int(hot["window"])
         self.acc = word_regex(cfg.get("accessible_keywords", []))
         self.area = word_regex(cfg.get("boroughs", []) + cfg.get("neighborhoods", []))
         self.zip = re.compile(cfg.get("zip_regex") or r"(?!x)x")
         self.other = word_regex(cfg.get("other_boroughs", []))
 
+    def hot_match(self, text):
+        """The text that makes this look like a vision/hearing set-aside, or None."""
+        text = str(text or "")
+        for r in self.hot_phrases:
+            m = r.search(text)
+            if m:
+                return m.group(0)
+        low = text.lower()
+        # multi-word context words ("set aside") -> single token so they count once
+        for r in self.ctx_multi:
+            low = r.sub(" setaside ", low)
+        toks = re.findall(r"[a-z0-9]+", low)
+        near_i = [i for i, t in enumerate(toks) if t in self.near]
+        if not near_i:
+            return None
+        ctx_i = [i for i, t in enumerate(toks) if t in self.ctx_single or t == "setaside"]
+        for i in near_i:
+            for j in ctx_i:
+                if abs(i - j) <= self.window:
+                    lo, hi = min(i, j), max(i, j)
+                    return " ".join(toks[lo:hi + 1])
+        return None
+
+    def is_hot(self, text):
+        return self.hot_match(text) is not None
+
+    def in_area(self, text):
+        return bool(self.area.search(text) or self.zip.search(text))
+
     def classify(self, text):
         """Return 'hot', 'area', 'other_borough' or None."""
-        in_area = bool(self.area.search(text) or self.zip.search(text))
+        in_area = self.in_area(text)
         elsewhere = bool(self.other.search(text)) and not in_area
         if elsewhere:
             return "other_borough"
-        if self.hot.search(text):
+        if self.is_hot(text):
             return "hot"
         if in_area:
             return "area"
         return None
 
     def tags(self, text):
-        found = {m.group(0).lower() for r in (self.hot, self.acc) for m in r.finditer(text)}
+        found = {m.group(0).lower() for m in self.acc.finditer(text)}
+        hm = self.hot_match(text)
+        if hm:
+            found.add(hm.lower())
         return ", ".join(sorted(found))
 
 
 # ----------------------------------------------------------------- telegram
 class Telegram:
+    LIMIT = 3800
+
     def __init__(self, token, chat_id):
         self.token, self.chat_id = token, chat_id
         self.sent = 0
 
+    @classmethod
+    def chunks(cls, text):
+        """Split on line boundaries so HTML tags are never cut in half."""
+        out, cur = [], ""
+        for line in text.split("\n"):
+            while len(line) > cls.LIMIT:              # pathological single line
+                cut = line[:cls.LIMIT].rsplit(" ", 1)[0] or line[:cls.LIMIT]
+                out.append(cur + cut if not cur else cur)
+                cur, line = ("" if not cur else cut), line[len(cut):]
+            if len(cur) + len(line) + 1 > cls.LIMIT:
+                out.append(cur.rstrip("\n"))
+                cur = ""
+            cur += line + "\n"
+        if cur.strip():
+            out.append(cur.rstrip("\n"))
+        return out or [""]
+
+    def _post(self, payload):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
+                              json=payload, timeout=30)
+        except requests.RequestException as e:
+            raise RuntimeError(f"Telegram unreachable ({type(e).__name__})") from None
+        if r.status_code == 429:
+            time.sleep(int(r.json().get("parameters", {}).get("retry_after", 5)) + 1)
+            return self._post(payload)
+        return r
+
     def send(self, text, loud=True):
-        chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)] or [""]
-        for chunk in chunks:
+        for chunk in self.chunks(text):
             if DRY_RUN:
                 print(("\n🔔 LOUD" if loud else "\n🔕 SILENT") + " ----------------\n" + chunk)
                 continue
-            r = requests.post(
-                f"https://api.telegram.org/bot{self.token}/sendMessage",
-                json={"chat_id": self.chat_id, "text": chunk,
-                      "disable_web_page_preview": True,
-                      "disable_notification": not loud},
-                timeout=30)
-            if r.status_code == 429:
-                time.sleep(int(r.json().get("parameters", {}).get("retry_after", 5)) + 1)
-                r = requests.post(r.request.url, data=r.request.body,
-                                  headers={"Content-Type": "application/json"}, timeout=30)
+            payload = {"chat_id": self.chat_id, "text": chunk, "parse_mode": "HTML",
+                       "disable_web_page_preview": True, "disable_notification": not loud}
+            r = self._post(payload)
+            if r.status_code == 400 and "parse" in r.text.lower():
+                # Fallback: same message as plain text so it still arrives
+                payload.pop("parse_mode")
+                payload["text"] = htmllib.unescape(re.sub(r"<[^>]+>", "", chunk))
+                r = self._post(payload)
             if not r.ok:
-                raise RuntimeError(f"Telegram send failed: {r.status_code} {r.text[:300]}")
+                raise RuntimeError(f"Telegram send failed: {r.status_code} {redact(r.text[:300])}")
             self.sent += 1
             time.sleep(0.4)
 
 
 def find_chat_id(token):
-    r = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=30)
-    r.raise_for_status()
+    try:
+        r = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=30)
+        r.raise_for_status()
+    except requests.RequestException as e:
+        raise RuntimeError(f"Telegram getUpdates failed ({type(e).__name__})") from None
     for upd in reversed(r.json().get("result", [])):
         msg = upd.get("message") or upd.get("edited_message") or {}
         chat = msg.get("chat") or {}
@@ -142,16 +282,65 @@ def find_chat_id(token):
     return None
 
 
+# ----------------------------------------------------------------- errors
+class SiteError(Exception):
+    """A failure with a short plain-English reason."""
+
+
+def plain_error(e):
+    if isinstance(e, SiteError):
+        return str(e)
+    name = type(e).__name__
+    if isinstance(e, (requests.Timeout,)) or "Timeout" in name:
+        return "timed out"
+    if isinstance(e, requests.ConnectionError):
+        if "Max retries" in str(e) and "timed out" in str(e).lower():
+            return "timed out"
+        return "couldn't connect"
+    if isinstance(e, requests.HTTPError) and e.response is not None:
+        return http_reason(e.response.status_code)
+    if isinstance(e, (ValueError, KeyError, TypeError, IndexError)):
+        return "feed format changed"
+    return "error reading site"
+
+
+def http_reason(code):
+    if code in (401, 403, 429):
+        return "blocked bots"
+    if code == 404:
+        return "page not found (404)"
+    if code >= 500:
+        return f"site error (HTTP {code})"
+    return f"HTTP {code}"
+
+
 # ----------------------------------------------------------------- fetching
 class Fetcher:
     def __init__(self):
         self.s = requests.Session()
         self.s.headers.update({"User-Agent": UA,
                                "Accept-Language": "en-US,en;q=0.9",
-                               "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+                               "Accept": "text/html,application/xhtml+xml,application/json,*/*;q=0.8"})
+        retry = Retry(total=2, connect=2, read=1, status=1, backoff_factor=1.5,
+                      status_forcelist=[502, 503, 504], allowed_methods=None,
+                      raise_on_status=False)
+        self.s.mount("https://", HTTPAdapter(max_retries=retry))
+        self.s.mount("http://", HTTPAdapter(max_retries=retry))
         self._pw = self._browser = None
 
-    def _browser_get(self, url):
+    def get(self, url, **kw):
+        kw.setdefault("timeout", (10, 40))
+        r = self.s.get(url, **kw)
+        r.raise_for_status()
+        return r
+
+    def post(self, url, **kw):
+        kw.setdefault("timeout", (10, 40))
+        r = self.s.post(url, **kw)
+        r.raise_for_status()
+        return r
+
+    def _browser_get(self, url, timeout_s=60):
         if self._browser is None:
             from playwright.sync_api import sync_playwright
             self._pw = sync_playwright().start()
@@ -159,8 +348,11 @@ class Fetcher:
         ctx = self._browser.new_context(user_agent=UA, locale="en-US")
         page = ctx.new_page()
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            # "commit" returns as soon as the server answers, so slow trackers
+            # can't make the whole load time out; then give scripts time to run.
+            page.goto(url, wait_until="commit", timeout=timeout_s * 1000)
             try:
+                page.wait_for_load_state("domcontentloaded", timeout=timeout_s * 1000)
                 page.wait_for_load_state("networkidle", timeout=15000)
             except Exception:
                 pass
@@ -170,32 +362,43 @@ class Fetcher:
             ctx.close()
 
     def get_html(self, site):
-        """Return (html, error). Tries plain HTTP first, then a headless browser."""
+        """Return (html, how). how = 'html' or 'browser'. Raises SiteError."""
+        url = site["url"]
         err = None
+        thin = False
         if not site.get("js"):
             try:
-                r = self.s.get(site["url"], timeout=30)
-                if r.ok and not looks_blocked(r.text):
-                    if len(page_lines(r.text)[0]) >= 8:
-                        return r.text, None
-                    err = "page had almost no text (may need JavaScript)"
+                r = self.s.get(url, timeout=(10, 40))
+                if looks_blocked(r.text):
+                    err = "blocked bots"
+                elif not r.ok:
+                    err = http_reason(r.status_code)
+                elif len(page_lines(r.text)[0]) >= THIN_LINES:
+                    return r.text, "html"
                 else:
-                    err = f"HTTP {r.status_code}" + (" (blocked)" if looks_blocked(r.text) else "")
+                    thin, err = True, "thin page"
+                    plain_html = r.text
             except Exception as e:
-                err = type(e).__name__ + ": " + str(e)[:120]
+                err = plain_error(e)
+            # A browser won't get past a timeout, a dead link or a Cloudflare wall.
+            if not thin or site.get("browser") is False or os.environ.get("NO_BROWSER") == "1":
+                if thin:
+                    return plain_html, "html"
+                raise SiteError(err)
         if os.environ.get("NO_BROWSER") == "1":
-            return None, err or "browser disabled"
+            raise SiteError("needs a browser (disabled)")
         try:
-            html = self._browser_get(site["url"])
-            if looks_blocked(html) and len(page_lines(html)[0]) < 30:
-                return None, "blocked by the site (bot check)"
-            return html, None
+            html = self._browser_get(url, int(site.get("timeout", 60)))
         except Exception as e:
-            return None, (err + "; " if err else "") + "browser: " + type(e).__name__ + ": " + str(e)[:120]
+            if thin:
+                return plain_html, "html"
+            raise SiteError("timed out" if "Timeout" in type(e).__name__ else "browser couldn't open it")
+        if looks_blocked(html):
+            raise SiteError("blocked bots")
+        return html, "browser"
 
     def get_pdf_text(self, url):
-        r = self.s.get(url, timeout=45)
-        r.raise_for_status()
+        r = self.get(url, timeout=(10, 45))
         if len(r.content) > 15_000_000:
             return ""
         from pypdf import PdfReader
@@ -213,8 +416,12 @@ class Fetcher:
 
 
 def looks_blocked(html):
-    head = html[:20000]
-    return bool(BLOCK_SIGNS.search(head)) and len(html) < 60000
+    if len(html) > 200_000:
+        return False
+    lines = page_lines(html)[0]
+    if len(lines) > 40:
+        return False
+    return bool(BLOCK_SIGNS.search("\n".join(lines[:40])))
 
 
 def page_lines(html, base_url=""):
@@ -223,15 +430,15 @@ def page_lines(html, base_url=""):
     for tag in soup(["script", "style", "noscript", "svg", "iframe", "nav", "footer", "head"]):
         tag.decompose()
     links = {}
-    for a in soup.find_all("a", href=True):
-        href = urljoin(base_url, a["href"].strip())
+    for el in soup.find_all("a", href=True):
+        href = urljoin(base_url, el["href"].strip())
         if href.startswith(("http://", "https://")):
-            text = " ".join(a.get_text(" ").split())
+            text = " ".join(el.get_text(" ").split())
             links[href] = text
     lines, seen = [], set()
     for raw in soup.get_text("\n").split("\n"):
         line = " ".join(raw.split())
-        if len(line) < 3 or NOISE.search(line):
+        if len(line) < 3 or NOISE.search(line) or CODEY.search(line):
             continue
         key = line.lower()
         if key in seen:
@@ -242,10 +449,343 @@ def page_lines(html, base_url=""):
 
 
 def is_pdf(url):
-    return urlparse(url).path.lower().endswith(".pdf")
+    return urlparse(url).path.lower().endswith(".pdf") or "FileHandler.ashx" in url
 
 
-# ----------------------------------------------------------------- diffing
+# ----------------------------------------------------------------- listing details
+ADDRESS = re.compile(
+    r"^\s*\d+[\-\d]*[a-z]?\s+([nsew]\.?\s+|east\s+|west\s+|north\s+|south\s+)?[\w.'\s]{1,40}?\b"
+    r"(st|street|ave|avenue|pl|place|rd|road|blvd|boulevard|dr|drive|ct|court|ter|terrace|"
+    r"pkwy|parkway|way|sq|square|broadway|concourse|lane|ln|plaza|walk|row)\b\.?", re.I)
+ADDRESS_ANY = re.compile(
+    r"\b\d+(?:-\d+)?[a-z]?\s+(?:[nsew]\.?\s+|east\s+|west\s+|north\s+|south\s+)?"
+    r"[a-z0-9.'’ ]{1,40}?\b(?:st|street|ave|avenue|pl|place|rd|road|blvd|boulevard|dr|drive|"
+    r"ct|court|ter|terrace|pkwy|parkway|way|sq|square|broadway|concourse|lane|ln|plaza|walk|row)"
+    r"\b\.?(?:[,\s]+(?:apt\.?|unit|#)\s*[\w-]+)?(?:,\s*[a-z .]+)?(?:,?\s*ny)?(?:,?\s*\d{5})?",
+    re.I)
+MONEY = r"\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?"
+RENT_LABELED = re.compile(r"\brents?\b[^$\n]{0,25}(" + MONEY + r"(?:\s*(?:-|–|to)\s*" + MONEY + r")?)", re.I)
+MONEY_RE = re.compile(MONEY + r"(?:\s*(?:-|–|to)\s*" + MONEY + r")?")
+SIZE_RE = re.compile(
+    r"\b(studios?|sro|single room occupancy|\d\s*-?\s*(?:br|bd|bed(?:room)?s?)\b|"
+    r"(?:one|two|three|four)[\s-]bed(?:room)?s?)\b", re.I)
+
+
+def money_value(s):
+    try:
+        return float(re.sub(r"[^\d.]", "", s.split("–")[0].split("-")[0].split(" to ")[0]))
+    except ValueError:
+        return 0
+
+
+def find_rent(text):
+    m = RENT_LABELED.search(text)
+    if m:
+        return m.group(1)
+    for m in MONEY_RE.finditer(text):
+        if 300 <= money_value(m.group(0)) <= 9000:
+            return m.group(0)
+    return ""
+
+
+def find_size(text):
+    m = SIZE_RE.search(text)
+    if not m:
+        return ""
+    s = m.group(1).strip()
+    s = re.sub(r"(?i)^(\d)\s*-?\s*(br|bd|bed(room)?s?)$", r"\1BR", s)
+    return "Studio" if s.lower().startswith("studio") else s
+
+
+def find_address(text):
+    for line in str(text).split("\n"):
+        m = ADDRESS_ANY.search(line)
+        if m:
+            return m.group(0).strip(" ,")
+    return ""
+
+
+def listing_from_text(text, links, matcher, title=None, link=None, key=None):
+    """Turn a block of page text into a listing record."""
+    lines = [l for l in str(text).split("\n") if l.strip()]
+    addr = find_address(text)
+    if not title:
+        title = addr or (lines[0] if lines else "New listing text")
+    hm = matcher.hot_match(text)
+    return {
+        "key": key or h(text),
+        "title": clip(title, 90),
+        "address": addr if addr and addr != title else "",
+        "size": find_size(text),
+        "rent": find_rent(text),
+        "setaside": hm or ("mobility" if re.search(r"\bmobility\b", text, re.I) else ""),
+        "link": link or "",
+        "text": text,
+    }
+
+
+def links_for(text, links):
+    """Links whose anchor text appears in this block."""
+    found = []
+    low = text.lower()
+    for href, anchor in links.items():
+        if anchor and len(anchor) >= 4 and anchor.lower() in low and href not in found:
+            found.append(href)
+    return found[:3]
+
+
+def best_link(urls):
+    """Prefer a PDF/listing link over anything else."""
+    pdfs = [u for u in urls if is_pdf(u)]
+    return (pdfs or urls or [""])[0]
+
+
+# ----------------------------------------------------------------- feeds
+# Each parser returns either {"listings": [...]} (structured records) or
+# {"html": "..."} (feed returns page content; diffed line by line like HTML).
+
+def _rec(key, title, address="", size="", rent="", setaside="", link="", extra=""):
+    text = " | ".join(str(x) for x in (title, address, size, rent, setaside, extra) if x)
+    return {"key": str(key), "title": clip(title, 90), "address": address, "size": size,
+            "rent": rent, "setaside": setaside, "link": link, "text": text}
+
+
+def _money(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return str(v or "")
+    return f"${v:,.0f}" if v == int(v) else f"${v:,.2f}"
+
+
+def _range(lo, hi, fmt=_money):
+    lo_s, hi_s = fmt(lo), fmt(hi)
+    return lo_s if not hi or lo_s == hi_s else f"{lo_s}–{hi_s}"
+
+
+def _beds(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return ""
+    return "Studio" if n == 0 else f"{n}BR"
+
+
+def feed_hdc(f, site, feed):
+    out, page, pages = [], 1, 1
+    while page <= min(pages, 10):
+        j = f.get(feed["url"], params={"current-page": page}).json()
+        pages = int(j.get("pagination", {}).get("page-count") or 1)
+        for i in j["json"]:
+            pdf = urljoin(feed["url"], i["pdf"]) if i.get("pdf") else ""
+            sa = " · ".join(x for x in (i.get("adaptation_copy"), i.get("age_restriction_copy")) if x)
+            out.append(_rec(i["nid"], i.get("title") or i["address"], i.get("address", ""),
+                            i.get("bedrooms_copy", ""), i.get("rent_range", ""), sa,
+                            pdf or site["url"],
+                            extra=f"{i.get('borough', '')} {html_text(i.get('description'))} "
+                                  f"{Path(urlparse(pdf).path).name}"))
+        page += 1
+    return {"listings": out}
+
+
+def feed_tfc(f, site, feed):
+    out = []
+    for i in f.get(feed["url"]).json()["Data"]:
+        addr = (i.get("Property") or {}).get("Address", "")
+        out.append(_rec(i["AffordableReRentalId"], addr, addr, i.get("UnitType", ""),
+                        _money(i.get("MonthlyRent")) + "/mo" if i.get("MonthlyRent") else "",
+                        i.get("SetAside", ""), site["url"],
+                        extra=f"{i.get('AmiPercent', '')}% AMI"))
+    return {"listings": out}
+
+
+def feed_pronto(f, site, feed):
+    out = []
+    for i in f.get(feed["url"], timeout=(10, 90)).json()["listings"]:
+        if i.get("state") != "NY":
+            continue
+        offs = i.get("availableOfferings") or []
+        n = int(i.get("availableUnits") or 0)
+        sizes = sorted({o.get("bedrooms") for o in offs if o.get("bedrooms") is not None})
+        rents = [o.get("rentMin") for o in offs if o.get("rentMin")] + \
+                [o.get("rentMax") for o in offs if o.get("rentMax")]
+        if not n and not i.get("isWaitlist"):
+            continue                      # nothing to apply for; shows up as new when it opens
+        status = f"{n} unit{'s' * (n != 1)} available" if n else "waitlist open"
+        link = (i.get("learnMoreUrl") or i.get("websiteUrl") or i.get("applicationLink")
+                or i.get("waitlistLink") or site["url"])
+        out.append(_rec(f"{i['id']}:{'open' if n else 'wl'}",
+                        f"{i.get('name') or i.get('address')} ({status})", i.get("address", ""),
+                        ", ".join(_beds(b) for b in sizes),
+                        _range(min(rents), max(rents)) if rents else "",
+                        ", ".join(i.get("accessibilityFeatures") or []), link,
+                        extra=i.get("city", "")))
+    return {"listings": out}
+
+
+def feed_iafford(f, site, feed):
+    out, page, size = [], 0, 50
+    while page < 10:
+        j = f.get(feed["url"], params={"page_size": size, "page": page}).json()
+        recs = j["data"]["records"]
+        for i in recs:
+            out.append(_rec(i["id"], i.get("title") or i.get("address"), i.get("address", ""),
+                            _range(i.get("bedrooms_min"), i.get("bedrooms_max"), _beds),
+                            _range(i.get("rent_min"), i.get("rent_max")) if i.get("rent_min") else "",
+                            "", site["url"], extra=i.get("borough_title", "")))
+        if len(recs) < size:
+            break
+        page += 1
+    return {"listings": out}
+
+
+def feed_wp_page(f, site, feed):
+    j = f.get(feed["url"]).json()
+    if isinstance(j, list):
+        j = j[0]
+    return {"html": j["content"]["rendered"], "base": j.get("link") or site["url"]}
+
+
+def feed_wp_posts(f, site, feed):
+    """WordPress custom post type list (e.g. Reside's 'property' posts)."""
+    out, page = [], 1
+    while page <= 15:
+        r = f.s.get(feed["url"], params={"per_page": 20, "page": page, "_embed": "wp:term"},
+                    timeout=(10, 60))
+        if r.status_code == 400 and page > 1:     # past the last page
+            break
+        r.raise_for_status()
+        posts = r.json()
+        for p in posts:
+            title = htmllib.unescape(html_text(p["title"]["rendered"]))
+            terms = [t.get("name", "") for grp in (p.get("_embedded", {}).get("wp:term") or [])
+                     for t in grp if t.get("taxonomy") in ("property-city", "neighborhood")]
+            body = html_text(p["content"]["rendered"])
+            addr = re.split(r"\s+[–-]\s+(?:unit|apt|om\b)|\s+apartments?\b", title, maxsplit=1, flags=re.I)[0]
+            out.append(_rec(p["id"], title, addr, find_size(body), find_rent(body), "",
+                            p.get("link") or site["url"],
+                            extra=" ".join(terms) + " " + clip(body, 1500)))
+        if len(posts) < 20 or int(r.headers.get("X-WP-TotalPages", page)) <= page:
+            break
+        page += 1
+    return {"listings": out}
+
+
+def feed_inline_json(f, site, feed):
+    """Listings embedded in the page as `window.NAME = [...]` (e.g. Taxace)."""
+    text = f.get(feed["url"]).text
+    m = re.search(re.escape(feed["var"]) + r"\s*=\s*(\[.*?\])\s*;?\s*(?:</script>|\n\s*window\.)", text, re.S)
+    if not m:
+        raise SiteError("feed format changed")
+    out = []
+    for i in json.loads(m.group(1)):
+        if i.get("hidden"):
+            continue
+        out.append(_rec(i.get("applyUrl") or i.get("title"), i.get("title", ""), i.get("title", ""),
+                        i.get("size", ""), i.get("rent", ""), "", i.get("applyUrl") or site["url"],
+                        extra=f"{i.get('borough', '')} income {i.get('income', '')}"))
+    return {"listings": out}
+
+
+def feed_html_rows(f, site, feed):
+    """A POST endpoint that returns table rows (e.g. Wavecrest's list.php)."""
+    r = f.post(feed["url"], data=feed.get("data") or {})
+    soup = BeautifulSoup(r.text, "html.parser")
+    out = []
+    for tr in soup.find_all("tr"):
+        cells = [" ".join(td.get_text(" ").split()) for td in tr.find_all("td")]
+        text = " | ".join(c for c in cells if c and c.lower() != "view")
+        if not text or re.search(r"none available", text, re.I):
+            continue
+        link = tr.find("a", href=True)
+        link = urljoin(feed.get("link_base") or feed["url"], link["href"]) if link else site["url"]
+        out.append(_rec(link, cells[1] if len(cells) > 1 else text, "", find_size(text),
+                        find_rent(text), "", link, extra=text))
+    return {"listings": out}
+
+
+FEEDS = {"hdc": feed_hdc, "tfc": feed_tfc, "pronto": feed_pronto, "iafford": feed_iafford,
+         "wp_page": feed_wp_page, "wp_posts": feed_wp_posts, "inline_json": feed_inline_json,
+         "html_rows": feed_html_rows}
+
+
+def cards_from_html(html, base_url, selector, matcher):
+    """One listing per card element (e.g. Fifth Avenue Committee's unit grid)."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for el in soup.select(selector):
+        lines = [" ".join(x.split()) for x in el.get_text("\n").split("\n") if x.strip()]
+        if not lines:
+            continue
+        text = "\n".join(lines)
+        heads = [" ".join(x.get_text(" ").split()) for x in el.find_all(["h2", "h3", "h4", "h5"])]
+        title = " · ".join(x for x in heads if x) or lines[0]
+        hrefs = [urljoin(base_url, x["href"]) for x in el.find_all("a", href=True)]
+        rec = listing_from_text(text, {}, matcher, title=title,
+                                link=best_link([u for u in hrefs if u.startswith("http")]) or base_url,
+                                key=h(title))
+        out.append(rec)
+    return out
+
+
+# ----------------------------------------------------------------- reading a site
+def method_of(site):
+    """Fingerprint of a site's feed. Changing it -> silent re-baseline."""
+    feed = site.get("feed") or {}
+    return f"feed:{feed.get('type')}:{feed.get('url')}:v{PARSER_VERSION}"
+
+
+def read_site(fetcher, site, matcher):
+    """Read a site. Returns a dict:
+       how      'feed' | 'html' | 'browser'
+       method   fingerprint for memory
+       listings structured records (feed / cards), or None
+       lines, links   page text (HTML-style sites)
+       note     why we fell back, if we did
+    Raises SiteError if nothing works."""
+    feed = site.get("feed")
+    note = None
+    if feed:
+        try:
+            res = FEEDS[feed["type"]](fetcher, site, feed)
+            if "listings" in res:
+                return {"how": "feed", "method": method_of(site), "listings": res["listings"],
+                        "lines": [], "links": {}}
+            lines, links = page_lines(res["html"], res.get("base") or site["url"])
+            return {"how": "feed", "method": method_of(site), "listings": None,
+                    "lines": lines, "links": links}
+        except Exception as e:
+            note = f"feed failed ({plain_error(e)}), used the page instead"
+            print(f"[{site['name']}] feed failed: {type(e).__name__}: {redact(str(e))[:200]}")
+            if feed.get("fallback") is False:
+                raise SiteError(plain_error(e))
+    html, how = fetcher.get_html(site)
+    url = site["url"]
+    lines, links = page_lines(html, url)
+    method = f"{how}:{url}{':cards=' + site['cards'] if site.get('cards') else ''}:v{PARSER_VERSION}"
+    listings = None
+    if site.get("cards"):
+        listings = cards_from_html(html, url, site["cards"], matcher)
+        if not listings:
+            listings = None       # layout changed: fall back to line diff
+            method += ":lines"
+    return {"how": how, "method": method, "listings": listings, "lines": lines,
+            "links": links, "note": note}
+
+
+def group_records(lines):
+    """Split page lines into rough per-listing records (a new record starts at a street address)."""
+    records, rec = [], []
+    for line in lines:
+        if rec and ADDRESS.search(line):
+            records.append(rec)
+            rec = []
+        rec.append(line)
+    if rec:
+        records.append(rec)
+    return ["\n".join(r) for r in records]
+
+
 def new_blocks(lines, seen_hashes):
     """Group consecutive new lines into blocks, with one line of context each side."""
     idx = [i for i, l in enumerate(lines) if h(l) not in seen_hashes]
@@ -259,7 +799,6 @@ def new_blocks(lines, seen_hashes):
         blocks.append(cur)
     out = []
     for b in blocks:
-        # Split a block into separate listings wherever a new street address starts
         records, rec = [], []
         for i in b:
             if rec and ADDRESS.search(lines[i]):
@@ -278,42 +817,117 @@ def new_blocks(lines, seen_hashes):
     return out
 
 
-ADDRESS = re.compile(
-    r"^\s*\d+[\-\d]*[a-z]?\s+([nsew]\.?\s+|east\s+|west\s+|north\s+|south\s+)?[\w.'\s]{1,40}?\b"
-    r"(st|street|ave|avenue|pl|place|rd|road|blvd|boulevard|dr|drive|ct|court|ter|terrace|"
-    r"pkwy|parkway|way|sq|square|broadway|concourse|lane|ln|plaza|walk|row)\b\.?", re.I)
+def with_hints(site, text):
+    """Append borough hints from sites.yaml (for feeds whose addresses lack a borough)."""
+    extra = [b for k, b in (site.get("hints") or {}).items() if k.lower() in text.lower()]
+    return text + (" | " + " ".join(extra) if extra else "")
 
 
-def links_for(text, links):
-    """Links whose anchor text appears in this block."""
-    found = []
-    low = text.lower()
-    for href, anchor in links.items():
-        if anchor and len(anchor) >= 4 and anchor.lower() in low and href not in found:
-            found.append(href)
-    return found[:3]
+def current_items(site, res, matcher):
+    """Everything on the site right now as listing records (for the first-check report)."""
+    if res["listings"] is not None:
+        return res["listings"]
+    items = []
+    for rec in group_records(res["lines"]):
+        urls = links_for(rec, res["links"])
+        items.append(listing_from_text(rec, res["links"], matcher, link=best_link(urls)))
+    return items
 
 
-def clip(text, n=700):
-    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + " …"
+# ----------------------------------------------------------------- messages
+def detail_line(rec):
+    bits = [rec.get(k) for k in ("address", "size", "rent")]
+    sa = rec.get("setaside")
+    if sa:
+        bits.append(f"set-aside: {sa}")
+    return " · ".join(esc(clip(b, 120)) for b in bits if b)
+
+
+def listing_message(kind, rec, site, now):
+    head = {"hot": "🔥 Vision/hearing unit", "area": "📍 New listing",
+            "hot_pdf": "🔥 Vision/hearing unit (in a new PDF)",
+            "area_pdf": "📍 New PDF listing"}[kind]
+    msg = f"{head}: {esc(site['name'])}\n\n<b>{esc(rec['title'])}</b>\n"
+    d = detail_line(rec)
+    if d:
+        msg += d + "\n"
+    elif rec.get("snippet"):
+        msg += f"<i>{esc(clip(rec['snippet'], 200))}</i>\n"
+    links = []
+    if rec.get("link") and rec["link"] != site["url"]:
+        links.append(a(rec["link"], "Open PDF" if is_pdf(rec["link"]) else "Open listing"))
+    links.append(a(site["url"], "Site"))
+    msg += "\n" + " · ".join(links) + f"\n⏰ {now:%a %b %d, %I:%M %p}"
+    return msg
+
+
+def report_line(rec, site):
+    d = detail_line(rec)
+    link = rec.get("link") if rec.get("link") and rec["link"] != site["url"] else None
+    line = f"• <b>{esc(rec['title'])}</b>"
+    if d:
+        line += f"\n   {d}"
+    line += "\n   " + (a(link, "Open PDF" if is_pdf(link) else "Open listing") + " · " if link else "") \
+        + a(site["url"], site["name"])
+    return line
+
+
+def build_report(results, title, intro):
+    hot, area, problems, quiet = [], [], [], []
+    for r in results:
+        site = r["site"]
+        if r["status"] != "ok":
+            problems.append(f"• {a(site['url'], site['name'])}: {esc(r['reason'])}")
+            if r["status"] == "fail":
+                continue
+        for rec in r.get("hot", [])[:4]:
+            hot.append(report_line(rec, site))
+        if r["status"] == "ok":
+            if r.get("area_n"):
+                area.append(f"• {a(site['url'], site['name'])}: {r['area_n']} "
+                            f"listing{'s' * (r['area_n'] != 1)} ({r['how']})")
+            else:
+                quiet.append(a(site["url"], site["name"]))
+    ok = sum(1 for r in results if r["status"] == "ok")
+    msg = f"📋 <b>{esc(title)}</b>\n{len(results)} sites checked: {ok} OK, " \
+          f"{len(results) - ok} with problems. {esc(intro)}\n"
+    msg += "\n🔥 <b>Vision/hearing units live now</b>\n"
+    msg += "\n".join(hot) if hot else "None right now."
+    msg += "\n\n📍 <b>Sites with Brooklyn/Manhattan listings</b>\n"
+    msg += "\n".join(area) if area else "None found."
+    if problems:
+        msg += "\n\n⚠️ <b>Problems</b>\n" + "\n".join(problems)
+    if quiet:
+        msg += "\n\n✅ <b>Read OK, nothing in your area now</b>\n" + ", ".join(quiet)
+    return msg
 
 
 # ----------------------------------------------------------------- main
+def migrate(st, site):
+    """Drop old-format memory (the state file was converted once when this
+    format arrived; anything old-format now is stale and must not be reused)."""
+    for k in ("seen", "links", "last_line_count"):
+        st.pop(k, None)
+
+
 def main():
     cfg, sites_cfg = load_yaml("config.yaml"), load_yaml("sites.yaml")
     sites = [s for s in sites_cfg["sites"] if s.get("enabled", True)]
+    if ONLY:
+        sites = [s for s in sites if any(o in s["name"].lower() for o in ONLY)]
     m = Matcher(cfg)
     state = load_state()
+    fresh_install = not state.get("sites")
     state.setdefault("sites", {})
     tz = ZoneInfo(cfg.get("timezone", "America/New_York"))
     now = datetime.now(tz)
 
     # --- Telegram setup
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    token = _TOKEN
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip() or state.get("chat_id")
     if not DRY_RUN:
         if not token:
-            sys.exit("Missing TELEGRAM_BOT_TOKEN secret. See README step 2.")
+            sys.exit("Missing TELEGRAM_BOT_TOKEN secret.")
         if not chat_id:
             chat_id = find_chat_id(token)
             if not chat_id:
@@ -328,17 +942,20 @@ def main():
             state["chat_id"] = chat_id
             save_state(state)
             Telegram(token, chat_id).send(
-                "✅ Connected! Your NYC re-rental watcher will message you here.\n"
+                "✅ <b>Connected!</b> Your NYC re-rental watcher will message you here.\n"
                 "The first full check is running now; you'll get a report when it's done.")
     tg = Telegram(token, chat_id)
 
     if MODE == "test":
-        tg.send("🔥 TEST ALERT: VISION/HEARING match: Example Management\n\n"
-                "123 Example St, Brooklyn, NY 11216\n1BR · Hearing/Vision set-aside · $1,450/mo\n\n"
-                "🔗 https://example.com/listing\n\n"
-                "This is what a real alert will look like. Nothing to do.")
+        tg.send(listing_message("hot", {
+            "title": "Example Apartments, Unit 4B", "address": "123 Example St, Brooklyn, NY 11216",
+            "size": "1BR", "rent": "$1,450/mo", "setaside": "hearing/vision",
+            "link": "https://example.com/listing.pdf"},
+            {"name": "Example Management", "url": "https://example.com/"}, now)
+            + "\n\n<i>This is a test of what a real alert looks like. Nothing to do.</i>")
         return
 
+    report_mode = MODE == "baseline-report" or fresh_install
     stats = state.setdefault("stats", {})
     stats.setdefault("since", now.isoformat(timespec="minutes"))
     for k in ("runs", "checks_ok", "checks_failed", "hot", "area", "pdfs_scanned"):
@@ -347,146 +964,183 @@ def main():
     stats["runs"] += 1
 
     fetcher = Fetcher()
-    baseline_report = []
+    results = []
+    alerted = set()           # same listing on two sites (shared feed) -> one alert
     fail_after = int(cfg.get("failure_alert_after", 3))
     area_mode = str(cfg.get("area_alerts", "silent")).lower()
+
+    def site_alert(kind, rec, site, pdf=False):
+        if kind == "hot":
+            stats["hot"] += 1
+            tg.send(listing_message("hot_pdf" if pdf else "hot", rec, site, now), loud=True)
+        elif kind == "area":
+            stats["area"] += 1
+            if area_mode != "digest":
+                tg.send(listing_message("area_pdf" if pdf else "area", rec, site, now),
+                        loud=area_mode == "loud")
 
     try:
         for site in sites:
             name, url = site["name"], site["url"]
             st = state["sites"].setdefault(name, {})
-            first_time = "seen" not in st
-            html, err = fetcher.get_html(site)
-            lines, links = page_lines(html, url) if html else ([], {})
+            migrate(st, site)
+            result = {"site": site, "status": "ok", "reason": "", "how": ""}
+            results.append(result)
+            try:
+                res = read_site(fetcher, site, m)
+            except Exception as e:
+                res, err = None, plain_error(e)
+                if not isinstance(e, SiteError):
+                    print(f"[{name}] {type(e).__name__}: {redact(str(e))[:300]}")
 
-            # Page that suddenly lost most of its text = probably broken/redesigned
-            last_n = st.get("last_line_count", 0)
-            if html and last_n >= 20 and len(lines) < 0.25 * last_n:
-                st["shrink_streak"] = st.get("shrink_streak", 0) + 1
-                if st["shrink_streak"] < 4:
-                    html, err = None, f"page shrank from {last_n} to {len(lines)} lines"
-            else:
-                st["shrink_streak"] = 0
+            # --- health
+            if res is not None:
+                result["how"] = res["how"]
+                n = len(res["listings"]) if res["listings"] is not None else len(res["lines"])
+                mem = st.setdefault("m", {}).setdefault(res["method"], {})
+                last_n = mem.get("n", 0)
+                if res["how"] != "feed" and res["listings"] is None and len(res["lines"]) < THIN_LINES:
+                    result.update(status="thin", reason="thin page: probably not reading listings")
+                elif res["listings"] is None and last_n >= 20 and n < 0.25 * last_n \
+                        and st.get("shrink_streak", 0) < 3:
+                    st["shrink_streak"] = st.get("shrink_streak", 0) + 1
+                    res, err = None, f"page shrank from {last_n} to {n} lines"
+                else:
+                    st["shrink_streak"] = 0
+                if res is not None and res.get("note"):
+                    result["reason"] = res["note"]
 
-            if not html:
+            if res is None:
+                result.update(status="fail", reason=err)
                 stats["checks_failed"] += 1
                 st["fail_streak"] = st.get("fail_streak", 0) + 1
                 st["last_error"] = err
-                if first_time and st["fail_streak"] == 1:
-                    baseline_report.append(f"❌ {name}: {err}")
-                elif st["fail_streak"] == fail_after:
-                    tg.send(f"⚠️ {name} check failing ({fail_after} times in a row)\n"
-                            f"Reason: {err}\n{url}\n\n"
-                            "I'll keep retrying and tell you when it recovers.", loud=False)
+                if st["fail_streak"] == fail_after and not report_mode:
+                    tg.send(f"⚠️ {a(url, name)} has failed {fail_after} checks in a row\n"
+                            f"Reason: {esc(err)}\n\nI'll keep retrying and tell you when it recovers.",
+                            loud=False)
+                save_state(state)
                 continue
 
             stats["checks_ok"] += 1
-            if st.get("fail_streak", 0) >= fail_after and not first_time:
-                tg.send(f"✅ {name} is working again.", loud=False)
+            if st.get("fail_streak", 0) >= fail_after and not report_mode:
+                tg.send(f"✅ {a(url, name)} is working again.", loud=False)
             st["fail_streak"] = 0
-            st["last_error"] = None
+            st["last_error"] = None if result["status"] == "ok" else result["reason"]
             st["last_ok"] = now.isoformat(timespec="minutes")
-            st["last_line_count"] = len(lines)
+            st["method"] = res["method"]
+            mem = st["m"][res["method"]]
+            first_time = "seen" not in mem
+            lines, links, listings = res["lines"], res["links"], res["listings"]
+            mem["n"] = len(listings) if listings is not None else len(lines)
+            seen = set(mem.get("seen", []))
+            seen_links = set(mem.get("links", []))
 
-            seen = set(st.get("seen", []))
-            seen_links = set(st.get("links", []))
+            # --- what's live now (for the report)
+            if report_mode:
+                items = [dict(r, text=with_hints(site, r["text"])) for r in current_items(site, res, m)]
+                kinds = [(m.classify(r["text"]), r) for r in items]
+                result["hot"] = [r for k, r in kinds if k == "hot"]
+                result["area_n"] = sum(1 for k, _ in kinds if k in ("hot", "area"))
 
-            if first_time:
-                # Baseline: remember everything, report what's live right now.
-                hot_now = [l for l in lines if m.classify(l) == "hot"]
-                area_now = [l for l in lines if m.classify(l) == "area"]
-                line = f"✓ {name}: {len(lines)} lines read"
-                if hot_now:
-                    line += f", {len(hot_now)} vision/hearing mention(s)"
-                if area_now:
-                    line += f", {len(area_now)} Bklyn/Manh mention(s)"
-                baseline_report.append(line)
-                for l in hot_now[:3]:
-                    baseline_report.append(f"     🔥 {clip(l, 160)}")
-                st["seen"] = [h(l) for l in lines][-MAX_SEEN:]
-                st["links"] = list(links)[-MAX_SEEN:]
-                continue
-
-            new_pdfs = [u for u in links if is_pdf(u) and u not in seen_links][:MAX_PDFS_PER_SITE]
-            blocks = new_blocks(lines, seen)
-            if blocks:
-                stats["new_by_site"][name] = stats["new_by_site"].get(name, 0) + len(blocks)
-            for new_text, ctx in blocks:
-                kind = m.classify(ctx) if m.classify(new_text) is None else m.classify(new_text)
-                if kind == "other_borough" or kind is None:
-                    continue
-                own = links_for(new_text, links)
-                if own and all(u in new_pdfs for u in own):
-                    continue          # it's just a new PDF link; the PDF scan below covers it
-                urls = links_for(ctx, links)
-                tags = m.tags(ctx)
-                if kind == "hot":
-                    stats["hot"] += 1
-                    msg = f"🔥 VISION/HEARING match: {name}\n\n{clip(ctx)}\n"
-                    loud = True
-                else:
-                    stats["area"] += 1
-                    if area_mode == "digest":
-                        continue
-                    msg = f"📍 New listing text in your area: {name}\n\n{clip(ctx)}\n"
-                    loud = area_mode == "loud"
-                if tags:
-                    msg += f"\nKeywords: {tags}"
-                for u in urls:
-                    msg += f"\n🔗 {u}"
-                msg += f"\n\nPage: {url}\n⏰ Seen {now:%a %b %d, %I:%M %p}"
-                tg.send(msg, loud=loud)
-
-            # New PDF links: download and scan
-            for pdf in new_pdfs:
-                try:
-                    text = fetcher.get_pdf_text(pdf)
-                    stats["pdfs_scanned"] += 1
-                except Exception as e:
-                    print(f"[{name}] PDF failed {pdf}: {e}")
-                    continue
-                kind = m.classify(text)
-                label = links.get(pdf) or Path(urlparse(pdf).path).name
-                if kind == "hot":
-                    stats["hot"] += 1
-                    snippet = next((l for l in text.splitlines() if m.hot.search(l)), "")
-                    tg.send(f"🔥 VISION/HEARING match in a new PDF: {name}\n\n"
-                            f"{label}\n“{clip(snippet, 200)}”\n\n🔗 {pdf}", loud=True)
-                elif kind == "area" and area_mode != "digest":
-                    stats["area"] += 1
-                    tg.send(f"📍 New PDF listing in your area: {name}\n\n{label}\n🔗 {pdf}",
-                            loud=area_mode == "loud")
-
-            st["seen"] = (st.get("seen", []) + [h(l) for l in lines if h(l) not in seen])[-MAX_SEEN:]
-            st["links"] = (st.get("links", []) + [u for u in links if u not in seen_links])[-MAX_SEEN:]
+            # --- new since last time
+            if listings is not None:
+                keys = [r["key"] for r in listings]
+                if not first_time and not report_mode:
+                    new = [r for r in listings if r["key"] not in seen]
+                    if new:
+                        stats["new_by_site"][name] = stats["new_by_site"].get(name, 0) + len(new)
+                    pdfs_done = 0
+                    for rec in new:
+                        text = with_hints(site, rec["text"])
+                        kind = m.classify(text)
+                        gkey = (site.get("feed") or {}).get("type", "") + ":" + rec["key"]
+                        if kind in ("other_borough", None) or gkey in alerted:
+                            continue
+                        alerted.add(gkey)
+                        # Set-aside often only appears in the PDF ad
+                        if kind == "area" and is_pdf(rec.get("link", "")) \
+                                and pdfs_done < MAX_PDFS_PER_SITE:
+                            pdfs_done += 1
+                            try:
+                                pt = fetcher.get_pdf_text(rec["link"])
+                                stats["pdfs_scanned"] += 1
+                                hm = m.hot_match(pt)
+                                if hm:
+                                    kind, rec = "hot", dict(rec, setaside=rec.get("setaside") or hm)
+                            except Exception as e:
+                                print(f"[{name}] PDF failed: {type(e).__name__}")
+                        site_alert(kind, rec, site)
+                mem["seen"] = (mem.get("seen", []) + [k for k in keys if k not in seen])[-MAX_SEEN:]
+                mem["links"] = []
+            else:
+                if not first_time and not report_mode:
+                    new_pdfs = [u for u in links if is_pdf(u) and u not in seen_links][:MAX_PDFS_PER_SITE]
+                    blocks = new_blocks(lines, seen)
+                    if blocks:
+                        stats["new_by_site"][name] = stats["new_by_site"].get(name, 0) + len(blocks)
+                    for new_text, ctx in blocks:
+                        kind = m.classify(new_text) or m.classify(ctx)
+                        if kind in ("other_borough", None):
+                            continue
+                        own = links_for(new_text, links)
+                        if own and all(u in new_pdfs for u in own):
+                            continue      # just a new PDF link; the PDF scan below covers it
+                        rec = listing_from_text(new_text if find_address(new_text) else ctx, links, m,
+                                                link=best_link(links_for(ctx, links)))
+                        if not (rec["address"] or rec["size"] or rec["rent"]):
+                            rec["snippet"] = " ".join(ctx.split("\n"))
+                        if kind == "hot" and not rec["setaside"]:
+                            rec["setaside"] = m.hot_match(ctx) or ""
+                        site_alert(kind, rec, site)
+                    for pdf in new_pdfs:
+                        try:
+                            text = fetcher.get_pdf_text(pdf)
+                            stats["pdfs_scanned"] += 1
+                        except Exception as e:
+                            print(f"[{name}] PDF failed: {type(e).__name__}")
+                            continue
+                        kind = m.classify(text)
+                        if kind not in ("hot", "area"):
+                            continue
+                        label = links.get(pdf) or Path(urlparse(pdf).path).name
+                        rec = listing_from_text(text[:3000], {}, m, title=label, link=pdf)
+                        if kind == "hot":
+                            rec["setaside"] = m.hot_match(text) or rec["setaside"]
+                        site_alert(kind, rec, site, pdf=True)
+                mem["seen"] = (mem.get("seen", []) + [h(l) for l in lines if h(l) not in seen])[-MAX_SEEN:]
+                mem["links"] = (mem.get("links", []) + [u for u in links if u not in seen_links])[-MAX_SEEN:]
+            # forget memories of methods this site no longer uses (keep current + one fallback)
+            if len(st["m"]) > 2:
+                for k in [k for k in st["m"] if k != res["method"]][:-1]:
+                    st["m"].pop(k)
             save_state(state)   # save as we go, so a crash doesn't repeat alerts
     finally:
         fetcher.close()
 
-    if baseline_report:
-        ok = sum(1 for l in baseline_report if l.startswith("✓"))
-        bad = sum(1 for l in baseline_report if l.startswith("❌"))
-        tg.send("📋 First check done: what's posted right now\n"
-                f"{ok} sites read, {bad} failed. From now on you only hear about NEW listings.\n\n"
-                + "\n".join(baseline_report), loud=False)
+    if report_mode:
+        tg.send(build_report(results, "First check: what's posted right now",
+                             "From now on you only hear about NEW listings."), loud=False)
+        state["last_report"] = now.isoformat(timespec="minutes")
 
-    # --- Daily heartbeat
+    # --- Daily check-in
     today = now.date().isoformat()
     if now.hour >= int(cfg.get("heartbeat_hour", 9)) and state.get("last_heartbeat") != today \
-            and not baseline_report:
-        broken = [f"   • {n}: {s.get('last_error')}" for n, s in state["sites"].items()
-                  if s.get("fail_streak", 0) >= fail_after
-                  and any(x["name"] == n for x in sites)]
+            and not report_mode:
+        by_name = {s["name"]: s for s in sites}
+        broken = [f"• {a(by_name[n]['url'], n)}: {esc(s.get('last_error'))}"
+                  for n, s in state["sites"].items() if n in by_name and s.get("last_error")]
         busy = sorted(stats["new_by_site"].items(), key=lambda kv: -kv[1])[:6]
-        msg = (f"💓 Daily check-in: watcher is running\n"
-               f"Since {stats['since'][:16].replace('T', ' ')}:\n"
+        msg = (f"💓 <b>Daily check-in: watcher is running</b>\n"
+               f"Since {esc(stats['since'][:16].replace('T', ' '))}:\n"
                f"• {stats['runs']} runs, {stats['checks_ok']} site checks OK, "
                f"{stats['checks_failed']} failed\n"
                f"• 🔥 {stats['hot']} vision/hearing alerts · 📍 {stats['area']} area alerts\n"
                f"• {stats['pdfs_scanned']} new PDFs scanned\n")
         if busy:
-            msg += "• Most page changes: " + ", ".join(f"{n} ({c})" for n, c in busy) + "\n"
-        msg += ("\n⚠️ Sites currently failing:\n" + "\n".join(broken)) if broken \
+            msg += "• Most page changes: " + ", ".join(
+                f"{a(by_name[n]['url'], n) if n in by_name else esc(n)} ({c})" for n, c in busy) + "\n"
+        msg += ("\n⚠️ <b>Sites with problems</b>\n" + "\n".join(broken)) if broken \
             else "\nAll sites OK ✅"
         tg.send(msg, loud=False)
         state["last_heartbeat"] = today
@@ -494,6 +1148,8 @@ def main():
 
     save_state(state)
     print(f"Done. {len(sites)} sites, {tg.sent} Telegram messages sent.")
+    for r in results:
+        print(f"  {r['site']['name']:32} {r['status']:5} {r['how']:8} {r['reason']}")
 
 
 if __name__ == "__main__":
@@ -502,5 +1158,5 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
-        traceback.print_exc()
+        print(redact(traceback.format_exc()))
         sys.exit(1)

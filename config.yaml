@@ -6,20 +6,42 @@
 timezone: America/New_York
 heartbeat_hour: 9          # send the "I'm alive" summary after this hour each day
 
-# Loud alert (phone buzzes) when new text mentions a vision/hearing unit
-hot_keywords:
-  - vision
-  - visual
-  - hearing
-  - deaf
-  - blind
-  - hard of hearing
-  - "h/v"
-  - "v/h"
-  - sensory
+# Loud alert (phone buzzes) when a new listing looks like a vision/hearing
+# SET-ASIDE unit. A bare "vision" or "hearing" is not enough (that caught
+# "Global Vision" and "VISION/MISSION"). It counts as hot when:
+#   - one of the phrases appears. In a phrase, "/" also matches "&", "and",
+#     "or" and "-", so "hearing/vision" also catches "hearing and vision".
+#   - or a near_word appears within `window` words of a context_word.
+hot:
+  phrases:
+    - hearing/vision
+    - vision/hearing
+    - hearing/visual
+    - visual/hearing
+    - hearing/visually
+    - h/v
+    - v/h
+    - (vh)
+    - (hv)
+    - hearing impaired
+    - hearing impairment
+    - hearing impairments
+    - visually impaired
+    - vision impaired
+    - visual impairment
+    - visual impairments
+    - vision impairment
+    - audio/visual
+    - hard of hearing
+    - deaf
+    - low vision
+  near_words: [vision, visual, visually, hearing, blind, sensory]
+  context_words: [unit, units, apartment, apartments, set-aside, set aside, setaside,
+                  accessible, accessibility, impaired, impairment, impairments,
+                  disability, disabilities, disabled, adapted, adaptation, adaptable]
+  window: 5
 
-# Accessible-unit words. Shown in alerts as extra context; on their own
-# they only trigger an alert when the location also matches.
+# Accessible-unit words. Shown in alerts as extra context only.
 accessible_keywords:
   - accessible
   - accessibility
