@@ -317,8 +317,14 @@ def main():
         if not chat_id:
             chat_id = find_chat_id(token)
             if not chat_id:
-                sys.exit("No chat found. Open your bot in Telegram, tap Start (or send it "
-                         "any message), then run this workflow again.")
+                try:
+                    me = requests.get(f"https://api.telegram.org/bot{token}/getMe",
+                                      timeout=30).json().get("result", {})
+                    who = f"@{me.get('username')} (https://t.me/{me.get('username')})"
+                except Exception:
+                    who = "your bot"
+                sys.exit(f"No chat found. Open {who} in Telegram, tap Start and send it "
+                         "any message, then run this workflow again.")
             state["chat_id"] = chat_id
             save_state(state)
             Telegram(token, chat_id).send(
