@@ -259,6 +259,7 @@ class Telegram:
             r = self._post(payload)
             if r.status_code == 400 and "parse" in r.text.lower():
                 # Fallback: same message as plain text so it still arrives
+                print("Telegram rejected the HTML; sent as plain text instead")
                 payload.pop("parse_mode")
                 payload["text"] = htmllib.unescape(re.sub(r"<[^>]+>", "", chunk))
                 r = self._post(payload)
@@ -691,6 +692,8 @@ def feed_html_rows(f, site, feed):
     """A POST endpoint that returns table rows (e.g. Wavecrest's list.php)."""
     r = f.post(feed["url"], data=feed.get("data") or {})
     soup = BeautifulSoup(r.text, "html.parser")
+    if not soup.find("tr"):
+        raise SiteError("feed format changed")    # even "none available" comes back as a row
     out = []
     for tr in soup.find_all("tr"):
         cells = [" ".join(td.get_text(" ").split()) for td in tr.find_all("td")]
@@ -995,6 +998,10 @@ def main():
 
             # --- health
             if res is not None:
+                # Switched to a fallback (or back from one): its old memory is stale,
+                # so forget it and re-learn silently. Feed memory is always kept.
+                if res["method"] != st.get("method") and not res["method"].startswith("feed:"):
+                    st.setdefault("m", {}).pop(res["method"], None)
                 result["how"] = res["how"]
                 n = len(res["listings"]) if res["listings"] is not None else len(res["lines"])
                 mem = st.setdefault("m", {}).setdefault(res["method"], {})
@@ -1054,6 +1061,9 @@ def main():
                     for rec in new:
                         text = with_hints(site, rec["text"])
                         kind = m.classify(text)
+                        if kind is None and site.get("hints") and text == rec["text"]:
+                            kind = "area"     # new building not in hints: borough unknown, tell me anyway
+                            rec = dict(rec, address=rec.get("address") or "borough unknown")
                         gkey = (site.get("feed") or {}).get("type", "") + ":" + rec["key"]
                         if kind in ("other_borough", None) or gkey in alerted:
                             continue
@@ -1122,6 +1132,7 @@ def main():
         tg.send(build_report(results, "First check: what's posted right now",
                              "From now on you only hear about NEW listings."), loud=False)
         state["last_report"] = now.isoformat(timespec="minutes")
+        state["last_heartbeat"] = now.date().isoformat()   # the report is today's check-in
 
     # --- Daily check-in
     today = now.date().isoformat()
