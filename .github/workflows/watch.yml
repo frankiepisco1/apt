@@ -1,0 +1,54 @@
+name: Re-rental watcher
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"      # every 15 min (GitHub may run a few minutes late)
+  workflow_dispatch:             # "Run workflow" button
+    inputs:
+      mode:
+        description: "normal = check sites, test = send a sample alert"
+        default: normal
+        type: choice
+        options: [normal, test]
+
+permissions:
+  contents: write                # lets the job save what it has seen (state/state.json)
+
+concurrency:
+  group: watcher
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Check sites
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODE: ${{ inputs.mode || 'normal' }}
+        run: python watcher.py
+
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "watcher-bot"
+          git config user.email "watcher-bot@users.noreply.github.com"
+          git add state/
+          git diff --cached --quiet && exit 0
+          git commit -m "Update seen listings" -q
+          git pull --rebase -q || true
+          git push -q

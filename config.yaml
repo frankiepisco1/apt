@@ -1,0 +1,118 @@
+# ---------------------------------------------------------------
+# NYC re-rental watcher settings. Edit freely, then commit.
+# ---------------------------------------------------------------
+
+# Time zone used for the daily heartbeat message
+timezone: America/New_York
+heartbeat_hour: 9          # send the "I'm alive" summary after this hour each day
+
+# Loud alert (phone buzzes) when new text mentions a vision/hearing unit
+hot_keywords:
+  - vision
+  - visual
+  - hearing
+  - deaf
+  - blind
+  - hard of hearing
+  - "h/v"
+  - "v/h"
+  - sensory
+
+# Accessible-unit words. Shown in alerts as extra context; on their own
+# they only trigger an alert when the location also matches.
+accessible_keywords:
+  - accessible
+  - accessibility
+  - mobility
+  - set-aside
+  - set aside
+  - "504"
+  - ada
+
+# Location you want
+boroughs:
+  - brooklyn
+  - manhattan
+  - "new york, ny"         # how Manhattan addresses are usually written
+
+# Neighborhoods count as a location match too (add or remove any)
+neighborhoods:
+  # Manhattan
+  - harlem
+  - east harlem
+  - upper west side
+  - upper east side
+  - washington heights
+  - inwood
+  - hamilton heights
+  - morningside heights
+  - hell's kitchen
+  - chelsea
+  - midtown
+  - murray hill
+  - kips bay
+  - gramercy
+  - east village
+  - lower east side
+  - west village
+  - greenwich village
+  - soho
+  - tribeca
+  - financial district
+  - battery park
+  - two bridges
+  - chinatown
+  # Brooklyn
+  - williamsburg
+  - greenpoint
+  - bushwick
+  - bedford-stuyvesant
+  - bed-stuy
+  - crown heights
+  - prospect heights
+  - park slope
+  - fort greene
+  - clinton hill
+  - downtown brooklyn
+  - dumbo
+  - brooklyn heights
+  - cobble hill
+  - carroll gardens
+  - boerum hill
+  - gowanus
+  - red hook
+  - sunset park
+  - bay ridge
+  - flatbush
+  - prospect lefferts
+  - east new york
+  - brownsville
+  - ocean hill
+  - cypress hills
+  - coney island
+  - sheepshead bay
+  - bensonhurst
+  - borough park
+  - kensington
+  - windsor terrace
+  - canarsie
+
+# ZIP codes: Manhattan 10001-10282, Brooklyn 112xx
+zip_regex: '\b(100\d\d|101\d\d|102[0-8]\d|112\d\d)\b'
+
+# Lines that mention ONLY these (and none of your areas) are ignored
+other_boroughs:
+  - bronx
+  - queens
+  - staten island
+  - jamaica, ny
+  - far rockaway
+
+# What to do with new listings in your area that don't mention vision/hearing
+# (the set-aside details are often only in the full listing or PDF):
+#   loud   = phone buzzes      silent = message arrives without a sound
+#   digest = only counted in the daily summary
+area_alerts: silent
+
+# How many failed checks in a row before you get a "site broken" alert
+failure_alert_after: 3
