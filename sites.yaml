@@ -115,6 +115,8 @@ sites:
     feed: {type: inline_json, url: "https://taxace-ny.sites.tab.bot/available-units", var: "__TAXACE_UNITS__"}   # the iframe's unit list
   - name: TF Cornerstone
     url: https://tfc.com/about/affordable-re-rentals
+    enabled: false
+    note: Not first-come, first-served (one unified application for all its buildings), so not worth watching.
     feed: {type: tfc, url: "https://tfc.io/api/affordable-rerentals/"}
     developer: TF Cornerstone
     hints: {"Dean St": Brooklyn, "W 37th": Manhattan, "W 42nd": Manhattan, "E 57th": Manhattan,
