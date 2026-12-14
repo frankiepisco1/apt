@@ -139,5 +139,9 @@ other_boroughs:
 #   digest = only counted in the daily summary
 area_alerts: silent
 
+# A listing that disappears and comes back counts as NEW ("🔁 Back on the
+# market") only if it was gone at least this many days. Back sooner = no alert.
+relist_after_days: 7
+
 # How many failed checks in a row before you get a "site broken" alert
 failure_alert_after: 3

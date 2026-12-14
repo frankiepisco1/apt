@@ -110,33 +110,37 @@ class RentTests(unittest.TestCase):
 class RelistTests(unittest.TestCase):
     T0 = datetime(2026, 12, 14, 9, 0, tzinfo=ZoneInfo("America/New_York"))
 
-    def test_feed_listing_forgotten_after_two_missing_checks(self):
-        mem = {"seen": ["eos", "a", "b"]}
-        forget_gone(mem, {"a", "b"}, 3, True, self.T0)
-        self.assertIn("eos", mem["seen"])                       # one miss: could be a glitch
-        forget_gone(mem, {"a", "b"}, 3, True, self.T0 + timedelta(minutes=15))
-        self.assertNotIn("eos", mem["seen"])                    # two misses: gone
-        self.assertIn("eos", mem["past"])                       # remembered as "was listed before"
+    def run_checks(self, mem, present, hours_list, is_feed=True):
+        for hrs in hours_list:
+            forget_gone(mem, present, len(mem["seen"]), is_feed, self.T0 + timedelta(hours=hrs))
 
-    def test_back_before_forgotten_stays_quiet(self):
+    def test_gone_under_7_days_is_still_remembered(self):
         mem = {"seen": ["eos", "a", "b"]}
-        forget_gone(mem, {"a", "b"}, 3, True, self.T0)
-        forget_gone(mem, {"eos", "a", "b"}, 3, True, self.T0 + timedelta(minutes=15))
+        self.run_checks(mem, {"a", "b"}, [0, 0.25, 24, 24 * 6.9])
+        self.assertIn("eos", mem["seen"])          # back within a week -> no alert
+
+    def test_gone_7_days_is_forgotten(self):
+        mem = {"seen": ["eos", "a", "b"]}
+        self.run_checks(mem, {"a", "b"}, [0, 24, 24 * 7])
+        self.assertNotIn("eos", mem["seen"])
+        self.assertIn("eos", mem["past"])          # comes back -> "Back on the market"
+
+    def test_back_resets_the_clock(self):
+        mem = {"seen": ["eos", "a", "b"]}
+        self.run_checks(mem, {"a", "b"}, [0, 24 * 5])
+        self.run_checks(mem, {"eos", "a", "b"}, [24 * 6])
+        self.run_checks(mem, {"a", "b"}, [24 * 8, 24 * 12])   # gone again, only 6 days this time
         self.assertIn("eos", mem["seen"])
-        self.assertEqual(mem["missing"], {})
 
-    def test_html_lines_need_six_hours(self):
+    def test_html_pages_same_rule(self):
         mem = {"seen": ["x", "a", "b"]}
-        for minutes in (0, 15, 30):
-            forget_gone(mem, {"a", "b"}, 3, False, self.T0 + timedelta(minutes=minutes))
-        self.assertIn("x", mem["seen"])
-        forget_gone(mem, {"a", "b"}, 3, False, self.T0 + timedelta(hours=6))
+        self.run_checks(mem, {"a", "b"}, [0, 24 * 7], is_feed=False)
         self.assertNotIn("x", mem["seen"])
 
     def test_bad_read_forgets_nothing(self):
         mem = {"seen": [str(i) for i in range(10)]}
-        for minutes in (0, 15, 30):
-            forget_gone(mem, {"1", "2"}, 10, True, self.T0 + timedelta(minutes=minutes))
+        for hrs in (0, 24 * 8):
+            forget_gone(mem, {"1", "2"}, 10, True, self.T0 + timedelta(hours=hrs))
         self.assertEqual(len(mem["seen"]), 10)
 
 

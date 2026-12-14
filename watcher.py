@@ -863,11 +863,15 @@ def read_site(fetcher, site, matcher):
             "links": links, "note": note}
 
 
-def forget_gone(mem, present, prev_n, is_feed, now):
+RELIST_AFTER_DAYS = 7      # config.yaml relist_after_days overrides
+
+
+def forget_gone(mem, present, prev_n, is_feed, now, days=None):
     """Forget listings that have been gone a while, so a relisting alerts again.
-    Feeds: gone for 2 checks in a row. HTML pages: gone 2+ checks AND 6+ hours
-    (pages flicker more). A read that suddenly lost half its items is treated as
-    a bad read and forgets nothing."""
+    A listing must be missing for `days` (default 7) before it's forgotten; if
+    it comes back sooner it's treated as the same listing (no alert). A read
+    that suddenly lost half its items is treated as a bad read and forgets nothing."""
+    days = RELIST_AFTER_DAYS if days is None else days
     if not present or (prev_n and len(present) < 0.5 * prev_n):
         return
     missing = mem.setdefault("missing", {})
@@ -881,7 +885,7 @@ def forget_gone(mem, present, prev_n, is_feed, now):
         cnt, first = missing.get(k, [0, now.isoformat(timespec="minutes")])
         cnt += 1
         hours = (now - datetime.fromisoformat(first)).total_seconds() / 3600
-        if cnt >= 2 and (is_feed or hours >= 6):
+        if cnt >= 2 and hours >= days * 24:
             missing.pop(k, None)
             past.append(k)
         else:
@@ -975,7 +979,7 @@ def listing_message(kind, rec, site, now):
             "area_pdf": "📍 New PDF listing"}[kind]
     msg = f"{head}: {esc(site['name'])}\n"
     if rec.get("relisted"):
-        msg += "🔁 <b>Back on the market</b> (it was listed before, went away, and is back)\n"
+        msg += "🔁 <b>Back on the market</b> (gone for a week or more, now relisted)\n"
     msg += f"\n<b>{esc(rec['title'])}</b>\n"
     d = detail_line(rec)
     if d:
@@ -1106,6 +1110,7 @@ def main():
     alerted = set()           # same listing on two sites (shared feed) -> one alert
     fail_after = int(cfg.get("failure_alert_after", 3))
     area_mode = str(cfg.get("area_alerts", "silent")).lower()
+    relist_days = float(cfg.get("relist_after_days", RELIST_AFTER_DAYS))
 
     def judge(rec, text, site, extra_text=""):
         """'boujee' (with why/where filled in) or 'area'."""
@@ -1232,7 +1237,7 @@ def main():
                         site_alert(kind, rec, site)
                 mem["seen"] = (mem.get("seen", []) + [k for k in keys if k not in seen])[-MAX_SEEN:]
                 mem["links"] = []
-                forget_gone(mem, set(keys), prev_n, True, now)
+                forget_gone(mem, set(keys), prev_n, True, now, relist_days)
             else:
                 if not first_time and not report_mode:
                     new_pdfs = [u for u in links if is_pdf(u) and u not in seen_links][:MAX_PDFS_PER_SITE]
@@ -1268,7 +1273,7 @@ def main():
                         site_alert(kind, rec, site, pdf=True)
                 mem["seen"] = (mem.get("seen", []) + [h(l) for l in lines if h(l) not in seen])[-MAX_SEEN:]
                 mem["links"] = (mem.get("links", []) + [u for u in links if u not in seen_links])[-MAX_SEEN:]
-                forget_gone(mem, {h(l) for l in lines}, prev_n, False, now)
+                forget_gone(mem, {h(l) for l in lines}, prev_n, False, now, relist_days)
             # forget memories of methods this site no longer uses (keep current + one fallback)
             if len(st["m"]) > 2:
                 for k in [k for k in st["m"] if k != res["method"]][:-1]:
