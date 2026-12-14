@@ -6,50 +6,49 @@
 timezone: America/New_York
 heartbeat_hour: 9          # send the "I'm alive" summary after this hour each day
 
-# Loud alert (phone buzzes) when a new listing looks like a vision/hearing
-# SET-ASIDE unit. A bare "vision" or "hearing" is not enough (that caught
-# "Global Vision" and "VISION/MISSION"). It counts as hot when:
-#   - one of the phrases appears. In a phrase, "/" also matches "&", "and",
-#     "or" and "-", so "hearing/vision" also catches "hearing and vision".
-#   - or a near_word appears within `window` words of a context_word.
-hot:
-  phrases:
-    - hearing/vision
-    - vision/hearing
-    - hearing/visual
-    - visual/hearing
-    - hearing/visually
-    - h/v
-    - v/h
-    - (vh)
-    - (hv)
-    - hearing impaired
-    - hearing impairment
-    - hearing impairments
-    - visually impaired
-    - vision impaired
-    - visual impairment
-    - visual impairments
-    - vision impairment
-    - audio/visual
-    - hard of hearing
-    - deaf
-    - low vision
-  near_words: [vision, visual, visually, hearing, blind, sensory]
-  context_words: [unit, units, apartment, apartments, set-aside, set aside, setaside,
-                  accessible, accessibility, impaired, impairment, impairments,
-                  disability, disabilities, disabled, adapted, adaptation, adaptable]
-  window: 5
+# ---------------------------------------------------------------
+# BOUJEE ALERTS: your phone buzzes when a new listing is in your
+# zones AND shows ANY boujee signal. Everything else in Brooklyn/
+# Manhattan still comes as a silent message (see area_alerts below).
+# ---------------------------------------------------------------
+boujee:
+  zones:
+    # Brooklyn: only Williamsburg + Greenpoint (Community District 1)
+    brooklyn_cds: [301]
+    brooklyn_zips: [11211, 11222, 11249]
+    brooklyn_names: [williamsburg, east williamsburg, greenpoint]
+    # Manhattan: everywhere EXCEPT the Upper West Side and Harlem
+    manhattan_exclude_cds: [107, 110, 111]          # UWS, Central Harlem, East Harlem
+    manhattan_exclude_zips: [10023, 10024, 10025, 10069,                 # UWS
+                             10026, 10027, 10029, 10030, 10031, 10035, 10037, 10039]   # Harlem
+    manhattan_exclude_names: [upper west side, manhattan valley, lincoln square,
+                              harlem, east harlem, central harlem, west harlem,
+                              manhattanville, hamilton heights, spanish harlem, el barrio]
 
-# Accessible-unit words. Shown in alerts as extra context only.
-accessible_keywords:
-  - accessible
-  - accessibility
-  - mobility
-  - set-aside
-  - set aside
-  - "504"
-  - ada
+  # Building facts (looked up free from NYC's GeoSearch + PLUTO by address)
+  built_since: 2005        # built this year or later = boujee
+  min_floors: 15           # this tall or taller = boujee
+
+  # Luxury developers / managers named in the listing
+  developers: [related companies, related management, tf cornerstone, durst, brookfield,
+               extell, rockrose, glenwood, two trees, douglaston, lefrak, moinian,
+               silverstein, rose associates, avalon, gotham organization, equity residential,
+               essex crossing, dermot, fetner, jds, stonehenge, toll brothers, lendlease,
+               brodsky, solow, rudin, milstein, greystar, quadrum, rabsky, halpern, domino]
+
+  # Amenity words in the listing (or its PDF ad)
+  amenities: [doorman, doormen, 24-hour doorman, concierge, attended lobby, roof deck, rooftop,
+              roof terrace, fitness center, fitness room, gym, pool, swimming pool,
+              resident lounge, residents lounge, lounge, in-unit washer, washer/dryer in unit,
+              washer and dryer in unit, w/d in unit, in-unit laundry, co-working, coworking,
+              parking garage, valet, private terrace, private balcony, balcony, screening room,
+              spa, sauna, playroom, pet spa, landscaped courtyard, luxury, high-rise, waterfront]
+
+  # Your own list: any address or building-name fragment here is always boujee
+  # (it still has to be in your zones). Example: "77 water street", "the eugene"
+  buildings: []
+
+  max_lookups_per_run: 150   # free NYC lookups per run (results are cached)
 
 # Location you want
 boroughs:
@@ -130,8 +129,7 @@ other_boroughs:
   - jamaica, ny
   - far rockaway
 
-# What to do with new listings in your area that don't mention vision/hearing
-# (the set-aside details are often only in the full listing or PDF):
+# What to do with new Brooklyn/Manhattan listings that AREN'T boujee-in-your-zones:
 #   loud   = phone buzzes      silent = message arrives without a sound
 #   digest = only counted in the daily summary
 area_alerts: silent

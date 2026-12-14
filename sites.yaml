@@ -3,13 +3,14 @@
 #
 # How a site is read (first that works wins):
 #   feed:          the site's own data feed (JSON API, WordPress /wp-json/, inline data),
-#                  read with plain requests. Gives address / size / rent / set-aside / link.
+#                  read with plain requests. Gives address / size / rent / link.
 #                  If the feed breaks, the page HTML below is read instead.
 #   url:           the page HTML, read with plain requests
 #   js: true       page is built by JavaScript: open it in a headless browser
 #   browser: false never use the browser (it only hits a bot check there)
 #   cards: <css>   one listing per matching element on the page
 #   hints:         text -> borough, for feeds whose addresses don't say the borough
+#   developer:     the site IS a luxury developer: counts as a boujee signal
 #   enabled: false skipped (see note)
 # Changing a site's feed/url/cards makes it re-learn that site silently (no old listings as "new").
 # Add a site: copy a block, give it a name and url. Remove one: set enabled: false.
@@ -76,6 +77,7 @@ sites:
   - name: Related (AHG Leasing)
     url: https://ahgleasing.com/
     feed: {type: wp_page, url: "https://ahgleasing.com/wp-json/wp/v2/pages/6"}   # homepage via WordPress API; no browser needed
+    developer: Related
   - name: Reside New York
     url: https://residenewyork.com/property-status/open-market/
     browser: false                      # page is behind a Cloudflare check; the API isn't
@@ -114,6 +116,7 @@ sites:
   - name: TF Cornerstone
     url: https://tfc.com/about/affordable-re-rentals
     feed: {type: tfc, url: "https://tfc.io/api/affordable-rerentals/"}
+    developer: TF Cornerstone
     hints: {"Dean St": Brooklyn, "W 37th": Manhattan, "W 42nd": Manhattan, "E 57th": Manhattan,
             "Center Blvd": Queens, "Malt Dr": Queens, "Jackson Ave": Queens}
   - name: The Bridge

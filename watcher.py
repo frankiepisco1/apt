@@ -10,8 +10,10 @@ Every run (GitHub Actions, every ~15 min):
   2. Compares with what it has seen before (state/state.json). Memory is kept
      per reading method, so when a site's method changes it re-baselines
      silently instead of reporting old listings as new.
-  3. New listing that looks like a vision/hearing set-aside -> loud Telegram alert.
-     New listing in Brooklyn/Manhattan                       -> silent alert (configurable).
+  3. New listing in your boujee zones (Williamsburg/Greenpoint, Manhattan minus
+     UWS/Harlem) with ANY boujee signal (new or tall building per NYC PLUTO,
+     luxury developer, amenities, your building list) -> loud Telegram alert.
+     Any other new Brooklyn/Manhattan listing                -> silent alert (configurable).
      New PDF links are downloaded and scanned the same way.
   4. Tracks failures per site and alerts if a site keeps failing.
   5. Sends a daily check-in so you know it's alive.
@@ -127,90 +129,159 @@ def word_regex(words):
 
 
 # ----------------------------------------------------------------- matching
-DEFAULT_HOT = {
-    # Phrases: "/" also matches "&", "and", "or", "-"; a space also matches "-".
-    "phrases": ["hearing/vision", "vision/hearing", "hearing/visual", "visual/hearing",
-                "hearing/visually", "h/v", "v/h", "(vh)", "(hv)", "hearing impaired",
-                "hearing impairment", "hearing impairments", "visually impaired",
-                "vision impaired", "visual impairment", "visual impairments",
-                "vision impairment", "audio/visual", "hard of hearing", "deaf",
-                "low vision"],
-    "near_words": ["vision", "visual", "visually", "hearing", "blind", "sensory"],
-    "context_words": ["unit", "units", "apartment", "apartments", "set-aside", "set aside",
-                      "setaside", "accessible", "accessibility", "impaired", "impairment",
-                      "impairments", "disability", "disabilities", "disabled", "adapted",
-                      "adaptation", "adaptable"],
-    "window": 5,
-}
-
-
-def phrase_regex(phrase):
-    p = re.escape(phrase.lower())
-    p = p.replace("/", r"\s*(?:/|&|\band\b|\bor\b|-)\s*").replace(r"\ ", r"[\s-]+")
-    return re.compile(r"(?<![a-z0-9])" + p + r"(?![a-z0-9])", re.I)
-
-
 class Matcher:
+    """Is a listing in Brooklyn/Manhattan at all?"""
     def __init__(self, cfg):
-        hot = {**DEFAULT_HOT, **(cfg.get("hot") or {})}
-        self.hot_phrases = [phrase_regex(p) for p in hot["phrases"]]
-        self.near = {w.lower() for w in hot["near_words"]}
-        ctx = [w.lower() for w in hot["context_words"]]
-        self.ctx_single = {w for w in ctx if not re.search(r"[\s-]", w)}
-        self.ctx_multi = [phrase_regex(w) for w in ctx if re.search(r"[\s-]", w)]
-        self.window = int(hot["window"])
-        self.acc = word_regex(cfg.get("accessible_keywords", []))
         self.area = word_regex(cfg.get("boroughs", []) + cfg.get("neighborhoods", []))
         self.zip = re.compile(cfg.get("zip_regex") or r"(?!x)x")
         self.other = word_regex(cfg.get("other_boroughs", []))
-
-    def hot_match(self, text):
-        """The text that makes this look like a vision/hearing set-aside, or None."""
-        text = str(text or "")
-        for r in self.hot_phrases:
-            m = r.search(text)
-            if m:
-                return m.group(0)
-        low = text.lower()
-        # multi-word context words ("set aside") -> single token so they count once
-        for r in self.ctx_multi:
-            low = r.sub(" setaside ", low)
-        toks = re.findall(r"[a-z0-9]+", low)
-        near_i = [i for i, t in enumerate(toks) if t in self.near]
-        if not near_i:
-            return None
-        ctx_i = [i for i, t in enumerate(toks) if t in self.ctx_single or t == "setaside"]
-        for i in near_i:
-            for j in ctx_i:
-                if abs(i - j) <= self.window:
-                    lo, hi = min(i, j), max(i, j)
-                    return " ".join(toks[lo:hi + 1])
-        return None
-
-    def is_hot(self, text):
-        return self.hot_match(text) is not None
 
     def in_area(self, text):
         return bool(self.area.search(text) or self.zip.search(text))
 
     def classify(self, text):
-        """Return 'hot', 'area', 'other_borough' or None."""
+        """Return 'area', 'other_borough' or None."""
         in_area = self.in_area(text)
-        elsewhere = bool(self.other.search(text)) and not in_area
-        if elsewhere:
+        if bool(self.other.search(text)) and not in_area:
             return "other_borough"
-        if self.is_hot(text):
-            return "hot"
-        if in_area:
-            return "area"
-        return None
+        return "area" if in_area else None
 
-    def tags(self, text):
-        found = {m.group(0).lower() for m in self.acc.finditer(text)}
-        hm = self.hot_match(text)
-        if hm:
-            found.add(hm.lower())
-        return ", ".join(sorted(found))
+
+ZIP5 = re.compile(r"(?<!\d)(1[01]\d{3})(?!\d)")
+
+
+class Boujee:
+    """Phone buzzes when a listing is in your zones AND shows any boujee signal.
+    Building facts come from NYC's free GeoSearch (address -> building ID,
+    neighborhood) and PLUTO (year built, floors, community district)."""
+
+    def __init__(self, cfg, session, cache):
+        b = cfg.get("boujee") or {}
+        z = b.get("zones") or {}
+        ints = lambda xs: {int(x) for x in xs or []}
+        strs = lambda xs: {str(x) for x in xs or []}
+        self.bk_cds = ints(z.get("brooklyn_cds"))
+        self.bk_zips = strs(z.get("brooklyn_zips"))
+        self.bk_names = word_regex(z.get("brooklyn_names", []))
+        self.mn_ex_cds = ints(z.get("manhattan_exclude_cds"))
+        self.mn_ex_zips = strs(z.get("manhattan_exclude_zips"))
+        self.mn_ex_names = word_regex(z.get("manhattan_exclude_names", []))
+        self.built_since = int(b.get("built_since", 2005))
+        self.min_floors = int(b.get("min_floors", 15))
+        self.devs = word_regex(b.get("developers", []))
+        self.amen = word_regex(b.get("amenities", []))
+        self.buildings = [str(x).lower() for x in b.get("buildings") or [] if str(x).strip()]
+        self.max_lookups = int(b.get("max_lookups_per_run", 150))
+        self.s, self.cache, self.lookups = session, cache, 0
+
+    # --- building facts
+    def lookup(self, address, text=""):
+        """Address -> {borough, nb, zip, cd, year, floors, units} or None. Cached in state."""
+        address = " ".join(str(address or "").split())
+        if not re.search(r"\d", address) or len(address) < 6 or re.match(r"\d{5}", address):
+            return None                       # no address, or a ZIP code mistaken for a house number
+        q = address
+        if not re.search(r"brooklyn|manhattan|new york|\b1[01]\d{3}\b", q, re.I):
+            boro = re.search(r"\b(brooklyn|manhattan)\b", text, re.I)
+            q += ", " + (boro.group(1) if boro else "New York, NY")
+        key = h(q)
+        if key in self.cache:
+            return self.cache[key] or None
+        if self.lookups >= self.max_lookups:
+            return None
+        self.lookups += 1
+        geo = None
+        try:
+            r = self.s.get("https://geosearch.planninglabs.nyc/v2/search",
+                           params={"text": q, "size": 1}, timeout=(8, 20))
+            feats = r.json().get("features") or []
+            if feats:
+                p = feats[0]["properties"]
+                bbl = ((p.get("addendum") or {}).get("pad") or {}).get("bbl")
+                geo = {"borough": p.get("borough", ""), "nb": p.get("neighbourhood", ""),
+                       "zip": p.get("postalcode", ""), "label": p.get("label", "")}
+                if bbl:
+                    rows = self.s.get("https://data.cityofnewyork.us/resource/64uk-42ks.json",
+                                      params={"bbl": bbl}, timeout=(8, 20)).json()
+                    if rows:
+                        row = rows[0]
+                        num = lambda k: int(float(row.get(k) or 0))
+                        geo.update(cd=num("cd"), year=num("yearbuilt"), floors=num("numfloors"),
+                                   units=num("unitsres"), zip=row.get("zipcode") or geo["zip"])
+        except Exception as e:
+            print(f"[boujee] lookup failed for an address: {type(e).__name__}")
+            return None                       # don't cache failures
+        self.cache[key] = geo or {}
+        if len(self.cache) > 4000:
+            for k in list(self.cache)[:1000]:
+                self.cache.pop(k)
+        return geo
+
+    # --- where
+    def zone(self, text, geo, address=""):
+        """(in_zone, label)"""
+        named = {b.title() for b in re.findall(r"\b(brooklyn|manhattan|bronx|staten island)\b",
+                                              address, re.I)}
+        if geo and geo.get("borough") and named and geo["borough"] not in named:
+            geo = None                        # lookup found a different building; trust the listing
+        if geo and geo.get("borough") not in (None, "", "Brooklyn", "Manhattan"):
+            return False, geo["borough"]      # the city's data says it's in another borough
+        if geo and geo.get("borough") in ("Brooklyn", "Manhattan"):
+            nb, zp, cd = geo.get("nb", ""), str(geo.get("zip", "")), int(geo.get("cd") or 0)
+            if geo["borough"] == "Brooklyn":
+                ok = cd in self.bk_cds or zp in self.bk_zips or bool(self.bk_names.search(nb))
+            else:
+                ok = not (cd in self.mn_ex_cds or zp in self.mn_ex_zips or self.mn_ex_names.search(nb))
+            return ok, f"{nb}, {geo['borough']}" if nb else geo["borough"]
+        # no building match: go by the text
+        zips = set(ZIP5.findall(text))
+        if self.bk_names.search(text) or zips & self.bk_zips:
+            m = self.bk_names.search(text)
+            return True, (m.group(0).title() if m else "Brooklyn")
+        if re.search(r"\bbrooklyn\b", text, re.I) or any(z.startswith("112") for z in zips):
+            return False, "Brooklyn"
+        mn_zip = [z for z in zips if z.startswith(("100", "101", "102"))]
+        if mn_zip or re.search(r"\bmanhattan\b|new york,? ny", text, re.I):
+            if self.mn_ex_names.search(text) or set(mn_zip) & self.mn_ex_zips:
+                return False, "Manhattan"
+            return True, "Manhattan"
+        return False, ""
+
+    # --- why
+    def signals(self, text, geo):
+        why = []
+        if geo:
+            if geo.get("year", 0) >= self.built_since:
+                why.append(f"built {geo['year']}")
+            if geo.get("floors", 0) >= self.min_floors:
+                why.append(f"{geo['floors']} floors")
+        low = text.lower()
+        for b in self.buildings:
+            if b in low:
+                why.append("on your building list")
+                break
+        devs = sorted({m.group(0).title() for m in self.devs.finditer(text)})
+        if devs:
+            why.append(", ".join(devs))
+        amen = sorted({m.group(0).lower() for m in self.amen.finditer(text)})
+        if amen:
+            why.append(", ".join(amen[:5]))
+        return why
+
+    def check(self, rec, text, site=None):
+        """-> (is_boujee, reasons, where). Call only for Brooklyn/Manhattan listings."""
+        if site and site.get("developer"):
+            text = f"{text} | {site['developer']}"
+        address = rec.get("address") or find_address(text)
+        geo = self.lookup(address, text)
+        ok, where = self.zone(text, geo, address)
+        if not ok:
+            return False, [], where
+        why = self.signals(text, geo)
+        if site and site.get("developer"):
+            why = [w for w in why if w.lower() != site["developer"].lower()] + [site["developer"]]
+            why = list(dict.fromkeys(why))
+        return bool(why), why, where
 
 
 # ----------------------------------------------------------------- telegram
@@ -512,14 +583,12 @@ def listing_from_text(text, links, matcher, title=None, link=None, key=None):
     addr = find_address(text)
     if not title:
         title = addr or (lines[0] if lines else "New listing text")
-    hm = matcher.hot_match(text)
     return {
         "key": key or h(text),
         "title": clip(title, 90),
         "address": addr if addr and addr != title else "",
         "size": find_size(text),
         "rent": find_rent(text),
-        "setaside": hm or ("mobility" if re.search(r"\bmobility\b", text, re.I) else ""),
         "link": link or "",
         "text": text,
     }
@@ -620,7 +689,11 @@ def feed_pronto(f, site, feed):
                         ", ".join(_beds(b) for b in sizes),
                         _range(min(rents), max(rents)) if rents else "",
                         ", ".join(i.get("accessibilityFeatures") or []), link,
-                        extra=i.get("city", "")))
+                        extra=" ".join(str(x) for x in (
+                            i.get("city"), i.get("ownerName"),
+                            "gym" if i.get("gymAvailable") else "",
+                            "pool" if i.get("poolAvailable") else "",
+                            "parking garage" if i.get("parkingAvailable") else "") if x)))
     return {"listings": out}
 
 
@@ -840,15 +913,21 @@ def current_items(site, res, matcher):
 # ----------------------------------------------------------------- messages
 def detail_line(rec):
     bits = [rec.get(k) for k in ("address", "size", "rent")]
-    sa = rec.get("setaside")
-    if sa:
-        bits.append(f"set-aside: {sa}")
     return " · ".join(esc(clip(b, 120)) for b in bits if b)
 
 
+def why_line(rec):
+    out = ""
+    if rec.get("why"):
+        out += "✨ " + esc(" · ".join(rec["why"])) + "\n"
+    if rec.get("where"):
+        out += "📍 " + esc(rec["where"]) + "\n"
+    return out
+
+
 def listing_message(kind, rec, site, now):
-    head = {"hot": "🔥 Vision/hearing unit", "area": "📍 New listing",
-            "hot_pdf": "🔥 Vision/hearing unit (in a new PDF)",
+    head = {"boujee": "🏙 Boujee listing", "area": "📍 New listing",
+            "boujee_pdf": "🏙 Boujee listing (new PDF)",
             "area_pdf": "📍 New PDF listing"}[kind]
     msg = f"{head}: {esc(site['name'])}\n\n<b>{esc(rec['title'])}</b>\n"
     d = detail_line(rec)
@@ -856,6 +935,8 @@ def listing_message(kind, rec, site, now):
         msg += d + "\n"
     elif rec.get("snippet"):
         msg += f"<i>{esc(clip(rec['snippet'], 200))}</i>\n"
+    if kind.startswith("boujee"):
+        msg += why_line(rec)
     links = []
     if rec.get("link") and rec["link"] != site["url"]:
         links.append(a(rec["link"], "Open PDF" if is_pdf(rec["link"]) else "Open listing"))
@@ -870,21 +951,24 @@ def report_line(rec, site):
     line = f"• <b>{esc(rec['title'])}</b>"
     if d:
         line += f"\n   {d}"
+    w = why_line(rec).strip()
+    if w:
+        line += "\n   " + w.replace("\n", "\n   ")
     line += "\n   " + (a(link, "Open PDF" if is_pdf(link) else "Open listing") + " · " if link else "") \
         + a(site["url"], site["name"])
     return line
 
 
 def build_report(results, title, intro):
-    hot, area, problems, quiet = [], [], [], []
+    fancy, area, problems, quiet = [], [], [], []
     for r in results:
         site = r["site"]
         if r["status"] != "ok":
             problems.append(f"• {a(site['url'], site['name'])}: {esc(r['reason'])}")
             if r["status"] == "fail":
                 continue
-        for rec in r.get("hot", [])[:4]:
-            hot.append(report_line(rec, site))
+        for rec in r.get("boujee", [])[:6]:
+            fancy.append(report_line(rec, site))
         if r["status"] == "ok":
             if r.get("area_n"):
                 area.append(f"• {a(site['url'], site['name'])}: {r['area_n']} "
@@ -894,8 +978,10 @@ def build_report(results, title, intro):
     ok = sum(1 for r in results if r["status"] == "ok")
     msg = f"📋 <b>{esc(title)}</b>\n{len(results)} sites checked: {ok} OK, " \
           f"{len(results) - ok} with problems. {esc(intro)}\n"
-    msg += "\n🔥 <b>Vision/hearing units live now</b>\n"
-    msg += "\n".join(hot) if hot else "None right now."
+    msg += "\n🏙 <b>Boujee in your zones right now</b>\n"
+    msg += "\n".join(fancy[:25]) if fancy else "None right now."
+    if len(fancy) > 25:
+        msg += f"\n…and {len(fancy) - 25} more"
     msg += "\n\n📍 <b>Sites with Brooklyn/Manhattan listings</b>\n"
     msg += "\n".join(area) if area else "None found."
     if problems:
@@ -950,10 +1036,10 @@ def main():
     tg = Telegram(token, chat_id)
 
     if MODE == "test":
-        tg.send(listing_message("hot", {
-            "title": "Example Apartments, Unit 4B", "address": "123 Example St, Brooklyn, NY 11216",
-            "size": "1BR", "rent": "$1,450/mo", "setaside": "hearing/vision",
-            "link": "https://example.com/listing.pdf"},
+        tg.send(listing_message("boujee", {
+            "title": "Example Tower, Unit 22B", "address": "123 Example St, Brooklyn, NY 11211",
+            "size": "1BR", "rent": "$2,450/mo", "why": ["built 2019", "30 floors", "doorman, gym, roof deck"],
+            "where": "Williamsburg, Brooklyn", "link": "https://example.com/listing.pdf"},
             {"name": "Example Management", "url": "https://example.com/"}, now)
             + "\n\n<i>This is a test of what a real alert looks like. Nothing to do.</i>")
         return
@@ -961,21 +1047,32 @@ def main():
     report_mode = MODE == "baseline-report" or fresh_install
     stats = state.setdefault("stats", {})
     stats.setdefault("since", now.isoformat(timespec="minutes"))
-    for k in ("runs", "checks_ok", "checks_failed", "hot", "area", "pdfs_scanned"):
+    stats.pop("hot", None)
+    for k in ("runs", "checks_ok", "checks_failed", "boujee", "area", "pdfs_scanned"):
         stats.setdefault(k, 0)
     stats.setdefault("new_by_site", {})
     stats["runs"] += 1
 
     fetcher = Fetcher()
+    bj = Boujee(cfg, fetcher.s, state.setdefault("geo", {}))
     results = []
     alerted = set()           # same listing on two sites (shared feed) -> one alert
     fail_after = int(cfg.get("failure_alert_after", 3))
     area_mode = str(cfg.get("area_alerts", "silent")).lower()
 
+    def judge(rec, text, site, extra_text=""):
+        """'boujee' (with why/where filled in) or 'area'."""
+        ok, why, where = bj.check(rec, text + (" | " + extra_text if extra_text else ""), site)
+        rec["where"] = where
+        if ok:
+            rec["why"] = why
+            return "boujee"
+        return "area"
+
     def site_alert(kind, rec, site, pdf=False):
-        if kind == "hot":
-            stats["hot"] += 1
-            tg.send(listing_message("hot_pdf" if pdf else "hot", rec, site, now), loud=True)
+        if kind == "boujee":
+            stats["boujee"] += 1
+            tg.send(listing_message("boujee_pdf" if pdf else "boujee", rec, site, now), loud=True)
         elif kind == "area":
             stats["area"] += 1
             if area_mode != "digest":
@@ -1046,9 +1143,9 @@ def main():
             # --- what's live now (for the report)
             if report_mode:
                 items = [dict(r, text=with_hints(site, r["text"])) for r in current_items(site, res, m)]
-                kinds = [(m.classify(r["text"]), r) for r in items]
-                result["hot"] = [r for k, r in kinds if k == "hot"]
-                result["area_n"] = sum(1 for k, _ in kinds if k in ("hot", "area"))
+                in_area = [r for r in items if m.classify(r["text"]) == "area"]
+                result["area_n"] = len(in_area)
+                result["boujee"] = [r for r in in_area if judge(r, r["text"], site) == "boujee"]
 
             # --- new since last time
             if listings is not None:
@@ -1068,16 +1165,16 @@ def main():
                         if kind in ("other_borough", None) or gkey in alerted:
                             continue
                         alerted.add(gkey)
-                        # Set-aside often only appears in the PDF ad
+                        rec = dict(rec)
+                        kind = judge(rec, text, site)
+                        # Amenities are often only in the PDF ad
                         if kind == "area" and is_pdf(rec.get("link", "")) \
                                 and pdfs_done < MAX_PDFS_PER_SITE:
                             pdfs_done += 1
                             try:
                                 pt = fetcher.get_pdf_text(rec["link"])
                                 stats["pdfs_scanned"] += 1
-                                hm = m.hot_match(pt)
-                                if hm:
-                                    kind, rec = "hot", dict(rec, setaside=rec.get("setaside") or hm)
+                                kind = judge(rec, text, site, pt[:6000])
                             except Exception as e:
                                 print(f"[{name}] PDF failed: {type(e).__name__}")
                         site_alert(kind, rec, site)
@@ -1100,8 +1197,7 @@ def main():
                                                 link=best_link(links_for(ctx, links)))
                         if not (rec["address"] or rec["size"] or rec["rent"]):
                             rec["snippet"] = " ".join(ctx.split("\n"))
-                        if kind == "hot" and not rec["setaside"]:
-                            rec["setaside"] = m.hot_match(ctx) or ""
+                        kind = judge(rec, ctx, site)
                         site_alert(kind, rec, site)
                     for pdf in new_pdfs:
                         try:
@@ -1110,13 +1206,11 @@ def main():
                         except Exception as e:
                             print(f"[{name}] PDF failed: {type(e).__name__}")
                             continue
-                        kind = m.classify(text)
-                        if kind not in ("hot", "area"):
+                        if m.classify(text) != "area":
                             continue
                         label = links.get(pdf) or Path(urlparse(pdf).path).name
                         rec = listing_from_text(text[:3000], {}, m, title=label, link=pdf)
-                        if kind == "hot":
-                            rec["setaside"] = m.hot_match(text) or rec["setaside"]
+                        kind = judge(rec, text[:6000], site)
                         site_alert(kind, rec, site, pdf=True)
                 mem["seen"] = (mem.get("seen", []) + [h(l) for l in lines if h(l) not in seen])[-MAX_SEEN:]
                 mem["links"] = (mem.get("links", []) + [u for u in links if u not in seen_links])[-MAX_SEEN:]
@@ -1146,7 +1240,7 @@ def main():
                f"Since {esc(stats['since'][:16].replace('T', ' '))}:\n"
                f"• {stats['runs']} runs, {stats['checks_ok']} site checks OK, "
                f"{stats['checks_failed']} failed\n"
-               f"• 🔥 {stats['hot']} vision/hearing alerts · 📍 {stats['area']} area alerts\n"
+               f"• 🏙 {stats['boujee']} boujee alerts · 📍 {stats['area']} other area alerts\n"
                f"• {stats['pdfs_scanned']} new PDFs scanned\n")
         if busy:
             msg += "• Most page changes: " + ", ".join(
@@ -1158,7 +1252,8 @@ def main():
         state["stats"] = {"since": now.isoformat(timespec="minutes")}
 
     save_state(state)
-    print(f"Done. {len(sites)} sites, {tg.sent} Telegram messages sent.")
+    print(f"Done. {len(sites)} sites, {tg.sent} Telegram messages sent, "
+          f"{bj.lookups} building lookups.")
     for r in results:
         print(f"  {r['site']['name']:32} {r['status']:5} {r['how']:8} {r['reason']}")
 
