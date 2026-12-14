@@ -172,6 +172,7 @@ class Boujee:
         self.amen = word_regex(b.get("amenities", []))
         self.buildings = [str(x).lower() for x in b.get("buildings") or [] if str(x).strip()]
         self.max_lookups = int(b.get("max_lookups_per_run", 150))
+        self.max_rent = float(b.get("max_rent") or 0)
         self.s, self.cache, self.lookups = session, cache, 0
 
     # --- building facts
@@ -277,10 +278,16 @@ class Boujee:
         ok, where = self.zone(text, geo, address)
         if not ok:
             return False, [], where
+        if self.max_rent:
+            lo = lowest_rent(rec.get("rent") or find_rent(text))
+            if lo is not None and lo >= self.max_rent:
+                return False, [], where       # boujee, but over your rent limit
         why = self.signals(text, geo)
         if site and site.get("developer"):
             why = [w for w in why if w.lower() != site["developer"].lower()] + [site["developer"]]
             why = list(dict.fromkeys(why))
+        if why and self.max_rent and lowest_rent(rec.get("rent") or find_rent(text)) is None:
+            why.append("rent not listed")
         return bool(why), why, where
 
 
@@ -558,6 +565,13 @@ def find_rent(text):
         if 300 <= money_value(m.group(0)) <= 9000:
             return m.group(0)
     return ""
+
+
+def lowest_rent(s):
+    """Lowest dollar amount in a rent string ('$1,077 - $1,782' -> 1077), or None."""
+    vals = [float(v.replace(",", "")) for v in re.findall(r"\$\s?(\d[\d,]*(?:\.\d+)?)", str(s or ""))]
+    vals = [v for v in vals if v >= 100]
+    return min(vals) if vals else None
 
 
 def find_size(text):

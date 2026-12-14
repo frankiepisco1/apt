@@ -25,6 +25,11 @@ boujee:
                               harlem, east harlem, central harlem, west harlem,
                               manhattanville, hamilton heights, spanish harlem, el barrio]
 
+  # Only buzz when the rent is UNDER this ($/month). For a range, the lowest rent counts.
+  # If a listing shows no rent at all, it still buzzes and says "rent not listed".
+  # Over the limit -> comes as a normal silent message instead.
+  max_rent: 2000
+
   # Building facts (looked up free from NYC's GeoSearch + PLUTO by address)
   built_since: 2005        # built this year or later = boujee
   min_floors: 15           # this tall or taller = boujee

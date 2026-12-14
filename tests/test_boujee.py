@@ -92,6 +92,21 @@ class AreaTests(unittest.TestCase):
         self.assertIsNone(M.classify("Our vision and mission"))
 
 
+class RentTests(unittest.TestCase):
+    def test_rent_limit(self):
+        b = bj()
+        b.max_lookups = 0
+        base = "doorman · 55 Wythe Ave, Brooklyn, NY 11249"
+        self.assertTrue(b.check({"rent": "$1,450"}, base)[0])
+        self.assertTrue(b.check({"rent": "$1,077 - $1,782"}, base)[0])
+        self.assertTrue(b.check({"rent": "$1,950–$2,600"}, base)[0])      # cheapest unit is under
+        self.assertFalse(b.check({"rent": "$2,000"}, base)[0])
+        self.assertFalse(b.check({"rent": "$3,113"}, base)[0])
+        ok, why, _ = b.check({}, base)
+        self.assertTrue(ok)
+        self.assertIn("rent not listed", why)
+
+
 class RelistTests(unittest.TestCase):
     T0 = datetime(2026, 12, 14, 9, 0, tzinfo=ZoneInfo("America/New_York"))
 
