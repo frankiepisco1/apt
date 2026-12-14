@@ -7,7 +7,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import yaml  # noqa: E402
-from watcher import Boujee, Matcher, Telegram  # noqa: E402
+from datetime import datetime, timedelta  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from watcher import Boujee, Matcher, Telegram, forget_gone  # noqa: E402
 
 CFG = yaml.safe_load((ROOT / "config.yaml").read_text())
 M = Matcher(CFG)
@@ -87,6 +90,39 @@ class AreaTests(unittest.TestCase):
         self.assertEqual(M.classify("100 Main St, Brooklyn, NY 11201"), "area")
         self.assertEqual(M.classify("917 Westchester Ave, Bronx, NY 10459"), "other_borough")
         self.assertIsNone(M.classify("Our vision and mission"))
+
+
+class RelistTests(unittest.TestCase):
+    T0 = datetime(2026, 12, 14, 9, 0, tzinfo=ZoneInfo("America/New_York"))
+
+    def test_feed_listing_forgotten_after_two_missing_checks(self):
+        mem = {"seen": ["eos", "a", "b"]}
+        forget_gone(mem, {"a", "b"}, 3, True, self.T0)
+        self.assertIn("eos", mem["seen"])                       # one miss: could be a glitch
+        forget_gone(mem, {"a", "b"}, 3, True, self.T0 + timedelta(minutes=15))
+        self.assertNotIn("eos", mem["seen"])                    # two misses: gone
+        self.assertIn("eos", mem["past"])                       # remembered as "was listed before"
+
+    def test_back_before_forgotten_stays_quiet(self):
+        mem = {"seen": ["eos", "a", "b"]}
+        forget_gone(mem, {"a", "b"}, 3, True, self.T0)
+        forget_gone(mem, {"eos", "a", "b"}, 3, True, self.T0 + timedelta(minutes=15))
+        self.assertIn("eos", mem["seen"])
+        self.assertEqual(mem["missing"], {})
+
+    def test_html_lines_need_six_hours(self):
+        mem = {"seen": ["x", "a", "b"]}
+        for minutes in (0, 15, 30):
+            forget_gone(mem, {"a", "b"}, 3, False, self.T0 + timedelta(minutes=minutes))
+        self.assertIn("x", mem["seen"])
+        forget_gone(mem, {"a", "b"}, 3, False, self.T0 + timedelta(hours=6))
+        self.assertNotIn("x", mem["seen"])
+
+    def test_bad_read_forgets_nothing(self):
+        mem = {"seen": [str(i) for i in range(10)]}
+        for minutes in (0, 15, 30):
+            forget_gone(mem, {"1", "2"}, 10, True, self.T0 + timedelta(minutes=minutes))
+        self.assertEqual(len(mem["seen"]), 10)
 
 
 class TelegramChunkTests(unittest.TestCase):

@@ -849,6 +849,36 @@ def read_site(fetcher, site, matcher):
             "links": links, "note": note}
 
 
+def forget_gone(mem, present, prev_n, is_feed, now):
+    """Forget listings that have been gone a while, so a relisting alerts again.
+    Feeds: gone for 2 checks in a row. HTML pages: gone 2+ checks AND 6+ hours
+    (pages flicker more). A read that suddenly lost half its items is treated as
+    a bad read and forgets nothing."""
+    if not present or (prev_n and len(present) < 0.5 * prev_n):
+        return
+    missing = mem.setdefault("missing", {})
+    past = mem.setdefault("past", [])
+    keep = []
+    for k in mem.get("seen", []):
+        if k in present:
+            missing.pop(k, None)
+            keep.append(k)
+            continue
+        cnt, first = missing.get(k, [0, now.isoformat(timespec="minutes")])
+        cnt += 1
+        hours = (now - datetime.fromisoformat(first)).total_seconds() / 3600
+        if cnt >= 2 and (is_feed or hours >= 6):
+            missing.pop(k, None)
+            past.append(k)
+        else:
+            missing[k] = [cnt, first]
+            keep.append(k)
+    for k in [k for k in missing if k in present]:
+        missing.pop(k)
+    mem["seen"] = keep[-MAX_SEEN:]
+    mem["past"] = past[-1000:]
+
+
 def group_records(lines):
     """Split page lines into rough per-listing records (a new record starts at a street address)."""
     records, rec = [], []
@@ -929,7 +959,10 @@ def listing_message(kind, rec, site, now):
     head = {"boujee": "🏙 Boujee listing", "area": "📍 New listing",
             "boujee_pdf": "🏙 Boujee listing (new PDF)",
             "area_pdf": "📍 New PDF listing"}[kind]
-    msg = f"{head}: {esc(site['name'])}\n\n<b>{esc(rec['title'])}</b>\n"
+    msg = f"{head}: {esc(site['name'])}\n"
+    if rec.get("relisted"):
+        msg += "🔁 <b>Back on the market</b> (it was listed before, went away, and is back)\n"
+    msg += f"\n<b>{esc(rec['title'])}</b>\n"
     d = detail_line(rec)
     if d:
         msg += d + "\n"
@@ -1136,6 +1169,8 @@ def main():
             mem = st["m"][res["method"]]
             first_time = "seen" not in mem
             lines, links, listings = res["lines"], res["links"], res["listings"]
+            prev_n = mem.get("n", 0)
+            past = set(mem.get("past", []))
             mem["n"] = len(listings) if listings is not None else len(lines)
             seen = set(mem.get("seen", []))
             seen_links = set(mem.get("links", []))
@@ -1164,8 +1199,11 @@ def main():
                         gkey = (site.get("feed") or {}).get("type", "") + ":" + rec["key"]
                         if kind in ("other_borough", None) or gkey in alerted:
                             continue
+                        # Pronto: a building going from "units available" to "waitlist only" isn't news
+                        if rec["key"].endswith(":wl") and rec["key"][:-3] + ":open" in seen | past:
+                            continue
                         alerted.add(gkey)
-                        rec = dict(rec)
+                        rec = dict(rec, relisted=rec["key"] in past)
                         kind = judge(rec, text, site)
                         # Amenities are often only in the PDF ad
                         if kind == "area" and is_pdf(rec.get("link", "")) \
@@ -1180,6 +1218,7 @@ def main():
                         site_alert(kind, rec, site)
                 mem["seen"] = (mem.get("seen", []) + [k for k in keys if k not in seen])[-MAX_SEEN:]
                 mem["links"] = []
+                forget_gone(mem, set(keys), prev_n, True, now)
             else:
                 if not first_time and not report_mode:
                     new_pdfs = [u for u in links if is_pdf(u) and u not in seen_links][:MAX_PDFS_PER_SITE]
@@ -1197,6 +1236,7 @@ def main():
                                                 link=best_link(links_for(ctx, links)))
                         if not (rec["address"] or rec["size"] or rec["rent"]):
                             rec["snippet"] = " ".join(ctx.split("\n"))
+                        rec["relisted"] = any(h(l) in past for l in new_text.split("\n"))
                         kind = judge(rec, ctx, site)
                         site_alert(kind, rec, site)
                     for pdf in new_pdfs:
@@ -1214,6 +1254,7 @@ def main():
                         site_alert(kind, rec, site, pdf=True)
                 mem["seen"] = (mem.get("seen", []) + [h(l) for l in lines if h(l) not in seen])[-MAX_SEEN:]
                 mem["links"] = (mem.get("links", []) + [u for u in links if u not in seen_links])[-MAX_SEEN:]
+                forget_gone(mem, {h(l) for l in lines}, prev_n, False, now)
             # forget memories of methods this site no longer uses (keep current + one fallback)
             if len(st["m"]) > 2:
                 for k in [k for k in st["m"] if k != res["method"]][:-1]:
