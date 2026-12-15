@@ -135,12 +135,15 @@ class Matcher:
         self.area = word_regex(cfg.get("boroughs", []) + cfg.get("neighborhoods", []))
         self.zip = re.compile(cfg.get("zip_regex") or r"(?!x)x")
         self.other = word_regex(cfg.get("other_boroughs", []))
+        self.skip = word_regex(cfg.get("skip_words", []))
 
     def in_area(self, text):
         return bool(self.area.search(text) or self.zip.search(text))
 
     def classify(self, text):
-        """Return 'area', 'other_borough' or None."""
+        """Return 'area', 'other_borough', 'skip' (a room share, not an apartment) or None."""
+        if self.skip.search(text):
+            return "skip"
         in_area = self.in_area(text)
         if bool(self.other.search(text)) and not in_area:
             return "other_borough"
@@ -695,6 +698,8 @@ def feed_pronto(f, site, feed):
                 [o.get("rentMax") for o in offs if o.get("rentMax")]
         if not n and not i.get("isWaitlist"):
             continue                      # nothing to apply for; shows up as new when it opens
+        if str(i.get("source", "")).lower() == "padsplit":
+            continue                      # PadSplit rents single rooms in shared houses
         status = f"{n} unit{'s' * (n != 1)} available" if n else "waitlist open"
         link = (i.get("learnMoreUrl") or i.get("websiteUrl") or i.get("applicationLink")
                 or i.get("waitlistLink") or site["url"])
@@ -1216,7 +1221,7 @@ def main():
                             kind = "area"     # new building not in hints: borough unknown, tell me anyway
                             rec = dict(rec, address=rec.get("address") or "borough unknown")
                         gkey = (site.get("feed") or {}).get("type", "") + ":" + rec["key"]
-                        if kind in ("other_borough", None) or gkey in alerted:
+                        if kind in ("other_borough", "skip", None) or gkey in alerted:
                             continue
                         # Pronto: a building going from "units available" to "waitlist only" isn't news
                         if rec["key"].endswith(":wl") and rec["key"][:-3] + ":open" in seen | past:
@@ -1246,7 +1251,7 @@ def main():
                         stats["new_by_site"][name] = stats["new_by_site"].get(name, 0) + len(blocks)
                     for new_text, ctx in blocks:
                         kind = m.classify(new_text) or m.classify(ctx)
-                        if kind in ("other_borough", None):
+                        if kind in ("other_borough", "skip", None):
                             continue
                         own = links_for(new_text, links)
                         if own and all(u in new_pdfs for u in own):

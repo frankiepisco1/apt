@@ -155,5 +155,18 @@ class TelegramChunkTests(unittest.TestCase):
         self.assertEqual("\n".join(parts), text)
 
 
+class RoomShareTests(unittest.TestCase):
+    def test_rooms_are_skipped(self):
+        for t in ["Private Room For Rent in Canarsie | Brooklyn, NY 11236",
+                  "5 Star Private Room Near Gateway Center Mall | Brooklyn",
+                  "SRO unit, Manhattan", "Co-living suite in Williamsburg"]:
+            self.assertEqual(M.classify(t), "skip", t)
+
+    def test_apartments_are_not(self):
+        for t in ["1 bedroom available | Brooklyn, NY 11211", "Laundry room available, Chelsea",
+                  "2BR with private roof deck, Manhattan", "Studio | 10001 | bedroom for rent"]:
+            self.assertEqual(M.classify(t), "area", t)
+
+
 if __name__ == "__main__":
     unittest.main()

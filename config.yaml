@@ -134,6 +134,11 @@ other_boroughs:
   - jamaica, ny
   - far rockaway
 
+# Listings mentioning any of these are ignored everywhere (rooms, not apartments)
+skip_words: [private room, private rooms, room for rent, rooms for rent, shared room,
+             room share, roomshare, shared apartment, shared house, co-living, coliving,
+             single room occupancy, sro, padsplit]
+
 # What to do with new Brooklyn/Manhattan listings that AREN'T boujee-in-your-zones:
 #   loud   = phone buzzes      silent = message arrives without a sound
 #   digest = only counted in the daily summary
