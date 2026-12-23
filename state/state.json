@@ -164,7 +164,7 @@
   "ACJ International Realty": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://acjinternationalrealty.com/affordable-re-rentals:v2": {
      "links": [
@@ -206,25 +206,25 @@
   "Affordable for New York": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:iafford:https://api.iafford.webaryco.com/v2/projects/mini_lotteries/:v2": {
      "links": [],
      "missing": {
       "2170103": [
-       604,
+       605,
        "2026-12-16T17:16-05:00"
       ],
       "2745939": [
-       436,
+       437,
        "2026-12-18T10:31-05:00"
       ],
       "4133866": [
-       509,
+       510,
        "2026-12-17T16:31-05:00"
       ],
       "9572844": [
-       22,
+       23,
        "2026-12-22T16:16-05:00"
       ]
      },
@@ -256,7 +256,7 @@
   "CGMR Compliance": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://cgmrcompliance.com/housing-opportunities-1:v2": {
      "links": [
@@ -304,7 +304,7 @@
   "Clinton Management": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.clintonmanagement.com/availabilities/affordable/:v2": {
      "links": [
@@ -362,9 +362,9 @@
    "shrink_streak": 0
   },
   "Fifth Avenue Committee": {
-   "fail_streak": 1,
-   "last_error": "blocked bots",
-   "last_ok": "2026-12-22T20:57-05:00",
+   "fail_streak": 0,
+   "last_error": null,
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://fifthave.org/re-rental-availabilities/:cards=.grid_section-col:v2": {
      "links": [],
@@ -390,7 +390,7 @@
   "HDC re-rentals": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:hdc:https://www.nychdc.com/api/re-rentals:v2": {
      "links": [],
@@ -436,7 +436,7 @@
   "Housing Partnership": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://housingpartnership.com/what-we-do/current-vacancies/:v2": {
      "links": [
@@ -463,7 +463,7 @@
      ],
      "missing": {
       "9780457cb26b2d": [
-       609,
+       610,
        "2026-12-16T16:01-05:00"
       ]
      },
@@ -537,7 +537,7 @@
   "Ibis Advisors": {
    "fail_streak": 0,
    "last_error": "thin page: probably not reading listings",
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "browser:https://ibis.powerappsportals.com/:v2": {
      "links": [
@@ -552,91 +552,87 @@
      ],
      "missing": {
       "12570cc171db81": [
-       667,
+       668,
        "2026-12-16T01:01-05:00"
       ],
       "16ade665333c44": [
-       672,
+       673,
        "2026-12-16T00:01-05:00"
       ],
       "4044214aedccfb": [
-       682,
+       683,
        "2026-12-15T21:31-05:00"
       ],
       "4126bd5b957df2": [
-       680,
+       681,
        "2026-12-15T22:02-05:00"
       ],
       "6ab57b9dc8c0b4": [
-       668,
+       669,
        "2026-12-16T00:55-05:00"
       ],
       "736de3ad78d586": [
-       677,
+       678,
        "2026-12-15T22:46-05:00"
       ],
       "77593475d12765": [
-       673,
+       674,
        "2026-12-15T23:46-05:00"
       ],
       "92199c7d3864de": [
-       674,
+       675,
        "2026-12-15T23:31-05:00"
       ],
       "9cf52d597ff7d4": [
-       675,
+       676,
        "2026-12-15T23:16-05:00"
       ],
       "abe36bfd7fdd51": [
-       681,
+       682,
        "2026-12-15T21:46-05:00"
       ],
       "b8c69187d266b1": [
-       667,
+       668,
        "2026-12-16T01:01-05:00"
       ],
       "b94dc6ed40dc15": [
-       671,
+       672,
        "2026-12-16T00:16-05:00"
       ],
       "b9d6e7cd99ad63": [
-       669,
+       670,
        "2026-12-16T00:45-05:00"
       ],
       "c5bc8306d7a325": [
-       679,
+       680,
        "2026-12-15T22:16-05:00"
       ],
       "c869dde136ce17": [
-       672,
+       673,
        "2026-12-16T00:01-05:00"
       ],
       "cc2d25e58bc08d": [
-       667,
+       668,
        "2026-12-16T01:01-05:00"
       ],
       "d773b4ec3f8c55": [
-       678,
+       679,
        "2026-12-15T22:31-05:00"
       ],
-      "d8d111b3baca6a": [
-       683,
-       "2026-12-15T21:16-05:00"
-      ],
       "de7e8af5c7ad24": [
-       674,
+       675,
        "2026-12-15T23:31-05:00"
       ],
       "f2738e7d7b4d2d": [
-       670,
+       671,
        "2026-12-16T00:31-05:00"
       ],
       "f27f39c9f3da63": [
-       680,
+       681,
        "2026-12-15T22:02-05:00"
       ],
       "fd1b8d555e335e": [
-       676,
+       677,
        "2026-12-15T23:01-05:00"
       ]
      },
@@ -656,11 +652,11 @@
       "c0359330447d92",
       "8850b9b8877d30",
       "3f6b0303117e29",
-      "cfecd08dcda1ac"
+      "cfecd08dcda1ac",
+      "d8d111b3baca6a"
      ],
      "seen": [
       "12570cc171db81",
-      "d8d111b3baca6a",
       "4044214aedccfb",
       "abe36bfd7fdd51",
       "f27f39c9f3da63",
@@ -696,7 +692,7 @@
   "Infinite Horizons": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://ihrerentals.com/:v2": {
      "links": [
@@ -758,7 +754,7 @@
   "K&G Upright": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://kgupright.com/:v2": {
      "links": [
@@ -797,7 +793,7 @@
   "LARRIS": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://larrismarketing.com/re-rentals:v2": {
      "links": [
@@ -839,7 +835,7 @@
   "Langsam Property Services": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.langsampropertyservices.com/affordable-rental-opportunities:v2": {
      "links": [
@@ -972,7 +968,7 @@
   "MGNY": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://mgnyconsulting.com/listings/:v2": {
      "links": [
@@ -1048,7 +1044,7 @@
   "MHANY": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.mutualhousingny.org/affordable-re-rental-units:v2": {
      "links": [
@@ -1124,7 +1120,7 @@
   "MNS": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.mns.com/affordable_units:v2": {
      "links": [
@@ -1142,55 +1138,55 @@
      ],
      "missing": {
       "00298f14fdefab": [
-       119,
+       120,
        "2026-12-21T16:01-05:00"
       ],
       "142e9ae35ca000": [
-       119,
+       120,
        "2026-12-21T16:01-05:00"
       ],
       "2d5f4f207948db": [
-       44,
+       45,
        "2026-12-22T10:46-05:00"
       ],
       "329dc1daf9fb9d": [
-       119,
+       120,
        "2026-12-21T16:01-05:00"
       ],
       "4650c38643d901": [
-       119,
+       120,
        "2026-12-21T16:01-05:00"
       ],
       "5f1cd7c3fb68ae": [
-       44,
+       45,
        "2026-12-22T10:46-05:00"
       ],
       "6d55c0974cae7b": [
-       119,
+       120,
        "2026-12-21T16:01-05:00"
       ],
       "89135efc243a59": [
-       44,
+       45,
        "2026-12-22T10:46-05:00"
       ],
       "8a0260f00ed0b0": [
-       628,
+       629,
        "2026-12-16T10:46-05:00"
       ],
       "97b31c942deab3": [
-       628,
+       629,
        "2026-12-16T10:46-05:00"
       ],
       "b80d1303a8c055": [
-       628,
+       629,
        "2026-12-16T10:46-05:00"
       ],
       "bb2f70881e4256": [
-       628,
+       629,
        "2026-12-16T10:46-05:00"
       ],
       "d09581a2284fd7": [
-       119,
+       120,
        "2026-12-21T16:01-05:00"
       ]
      },
@@ -1276,7 +1272,7 @@
   "Micki Garcia Realty": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.mickigarciarealty.com/portfolio:v2": {
      "links": [
@@ -1349,17 +1345,17 @@
   "Pronto Housing": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:pronto:https://prontohousing.io/api/listings/search/?searchType=property:v2": {
      "links": [],
      "missing": {
       "10389:wl": [
-       449,
+       450,
        "2026-12-18T07:16-05:00"
       ],
       "9678:wl": [
-       680,
+       681,
        "2026-12-15T22:46-05:00"
       ]
      },
@@ -1421,7 +1417,7 @@
   "Reclaim HDFC": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://sbmgmt.sitemanager.rentmanager.com/RECLAIMHDFC.aspx:v2": {
      "links": [
@@ -1463,9 +1459,9 @@
    "shrink_streak": 0
   },
   "Related (AHG Leasing)": {
-   "fail_streak": 1,
-   "last_error": "couldn't connect",
-   "last_ok": "2026-12-22T20:57-05:00",
+   "fail_streak": 0,
+   "last_error": null,
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:wp_page:https://ahgleasing.com/wp-json/wp/v2/pages/6:v2": {
      "links": [
@@ -1495,121 +1491,121 @@
   "Reside New York": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:wp_posts:https://residenewyork.com/wp-json/wp/v2/property?property-status=580,362:v2": {
      "links": [],
      "missing": {
       "15840": [
-       398,
+       399,
        "2026-12-18T12:01-05:00"
       ],
       "16516": [
-       398,
+       399,
        "2026-12-18T12:01-05:00"
       ],
       "16554": [
-       590,
+       591,
        "2026-12-16T11:16-05:00"
       ],
       "16628": [
-       566,
+       567,
        "2026-12-16T17:01-05:00"
       ],
       "16732": [
-       398,
+       399,
        "2026-12-18T12:01-05:00"
       ],
       "16865": [
-       86,
+       87,
        "2026-12-22T00:16-05:00"
       ],
       "16878": [
-       29,
+       30,
        "2026-12-22T14:31-05:00"
       ],
       "16881": [
-       580,
+       581,
        "2026-12-16T13:31-05:00"
       ],
       "16973": [
-       398,
+       399,
        "2026-12-18T12:01-05:00"
       ],
       "16990": [
-       86,
+       87,
        "2026-12-22T00:16-05:00"
       ],
       "17011": [
-       590,
+       591,
        "2026-12-16T11:16-05:00"
       ],
       "17072": [
-       28,
+       29,
        "2026-12-22T14:49-05:00"
       ],
       "17149": [
-       43,
+       44,
        "2026-12-22T11:02-05:00"
       ],
       "17467": [
-       26,
+       27,
        "2026-12-22T15:16-05:00"
       ],
       "17777": [
-       27,
+       28,
        "2026-12-22T15:01-05:00"
       ],
       "17986": [
-       117,
+       118,
        "2026-12-21T16:31-05:00"
       ],
       "17993": [
-       28,
+       29,
        "2026-12-22T14:49-05:00"
       ],
       "18036": [
-       584,
+       585,
        "2026-12-16T12:31-05:00"
       ],
       "18083": [
-       34,
+       35,
        "2026-12-22T13:16-05:00"
       ],
       "18140": [
-       594,
+       595,
        "2026-12-16T10:16-05:00"
       ],
       "18160": [
-       28,
+       29,
        "2026-12-22T14:49-05:00"
       ],
       "18175": [
-       584,
+       585,
        "2026-12-16T12:31-05:00"
       ],
       "18179": [
-       594,
+       595,
        "2026-12-16T10:16-05:00"
       ],
       "18251": [
-       571,
+       572,
        "2026-12-16T15:46-05:00"
       ],
       "18254": [
-       584,
+       585,
        "2026-12-16T12:31-05:00"
       ],
       "18266": [
-       40,
+       41,
        "2026-12-22T11:46-05:00"
       ],
       "18288": [
-       30,
+       31,
        "2026-12-22T14:28-05:00"
       ],
       "18309": [
-       21,
+       22,
        "2026-12-22T16:31-05:00"
       ]
      },
@@ -1733,7 +1729,7 @@
   "SJP Tax Consultants": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.sjpny.com/affordable-rerentals:v2": {
      "links": [
@@ -1785,7 +1781,7 @@
   "SOIS": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://soisrealestateconsulting.com/current-projects-1:v2": {
      "links": [
@@ -1834,7 +1830,7 @@
   "Settlement Housing Fund": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:wp_page:https://www.settlementhousingfund.org/wp-json/wp/v2/pages?slug=find-housing:v2": {
      "links": [
@@ -2014,7 +2010,7 @@
   "Spring Leasing and Management": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://springmanagement.net/apartments-for-rent/:v2": {
      "links": [
@@ -2073,7 +2069,7 @@
   "St. Nicks Alliance": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://stnicksalliance.org/get-help-affordable-housing/:v2": {
      "links": [
@@ -2214,7 +2210,7 @@
   "Stanton Norfolk": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://east-village-homes-owner-llc.rentcafewebsite.com/floorplans:v2": {
      "links": [
@@ -2329,7 +2325,7 @@
   "Sterling23": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.sterling23.com/?page=affordable:v2": {
      "links": [
@@ -2489,7 +2485,7 @@
   "Tax Solute": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "browser:https://sites.google.com/affordablelivingnyc.com/hpd/home:v2": {
      "links": [
@@ -2556,19 +2552,19 @@
      ],
      "missing": {
       "07aab33cdfc344": [
-       512,
+       513,
        "2026-12-17T15:56-05:00"
       ],
       "3eb38df42689bf": [
-       512,
+       513,
        "2026-12-17T15:56-05:00"
       ],
       "c1c655f1d98b52": [
-       512,
+       513,
        "2026-12-17T15:56-05:00"
       ],
       "fb671478b8c2cc": [
-       21,
+       22,
        "2026-12-22T16:31-05:00"
       ]
      },
@@ -2866,7 +2862,7 @@
   "Taxace NY": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:inline_json:https://taxace-ny.sites.tab.bot/available-units:v2": {
      "links": [],
@@ -2916,7 +2912,7 @@
   "The Bridge": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://www.thebridgeny.org/news-and-media:v2": {
      "links": [
@@ -3014,9 +3010,9 @@
    "shrink_streak": 0
   },
   "Wavecrest Rentals": {
-   "fail_streak": 1,
-   "last_error": "timed out",
-   "last_ok": "2026-12-22T20:57-05:00",
+   "fail_streak": 0,
+   "last_error": null,
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:html_rows:https://wavecrestrentals.com/common/ajax/list.php:v2": {
      "links": [],
@@ -3030,7 +3026,7 @@
   "Your Neighborhood Housing": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "html:https://yourneighborhoodhousing.com/:v2": {
      "links": [
@@ -3098,25 +3094,25 @@
   "iAfford": {
    "fail_streak": 0,
    "last_error": null,
-   "last_ok": "2026-12-22T21:02-05:00",
+   "last_ok": "2026-12-22T21:16-05:00",
    "m": {
     "feed:iafford:https://api.iafford.webaryco.com/v2/projects/mini_lotteries/:v2": {
      "links": [],
      "missing": {
       "2170103": [
-       604,
+       605,
        "2026-12-16T17:16-05:00"
       ],
       "2745939": [
-       436,
+       437,
        "2026-12-18T10:31-05:00"
       ],
       "4133866": [
-       509,
+       510,
        "2026-12-17T16:31-05:00"
       ],
       "9572844": [
-       22,
+       23,
        "2026-12-22T16:16-05:00"
       ]
      },
@@ -3150,14 +3146,14 @@
   "area": 3,
   "boujee": 0,
   "checks_failed": 17,
-  "checks_ok": 1633,
+  "checks_ok": 1666,
   "new_by_site": {
    "HDC re-rentals": 1,
    "Reside New York": 3,
    "Tax Solute": 1
   },
   "pdfs_scanned": 1,
-  "runs": 50,
+  "runs": 51,
   "since": "2026-12-22T09:02-05:00"
  }
 }
