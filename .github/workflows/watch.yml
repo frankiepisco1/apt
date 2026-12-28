@@ -6,10 +6,10 @@ on:
   workflow_dispatch:             # "Run workflow" button
     inputs:
       mode:
-        description: "normal = check sites, test = send a sample alert, baseline-report = re-read every site and send one fresh first-check report (nothing counted as new)"
+        description: "normal = check sites, test = send a sample alert, baseline-report = re-read every site and send one fresh first-check report (nothing counted as new), apply-test = fill in the application form without submitting and send a picture"
         default: normal
         type: choice
-        options: [normal, test, baseline-report]
+        options: [normal, test, baseline-report, apply-test]
       dry_run:
         description: "Dry run: print messages in the log, don't send or save anything"
         default: false
@@ -43,6 +43,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          APPLICANT_PROFILE: ${{ secrets.APPLICANT_PROFILE }}
           MODE: ${{ inputs.mode || 'normal' }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: python watcher.py

@@ -55,6 +55,17 @@ boujee:
 
   max_lookups_per_run: 150   # free NYC lookups per run (results are cached)
 
+# ---------------------------------------------------------------
+# AUTO-APPLY: fills in and submits Reside's Airtable application.
+# Your details are in the APPLICANT_PROFILE secret, never in this file.
+# Without that secret nothing is ever submitted.
+# ---------------------------------------------------------------
+apply:
+  enabled: true
+  max_rent: 1200           # only units with rent UNDER this, on both the listing and the form
+  where: zones             # zones = your boujee zones above (no boujee signal needed)
+                           # area = all of Brooklyn/Manhattan    anywhere = every borough
+
 # Location you want
 boroughs:
   - brooklyn

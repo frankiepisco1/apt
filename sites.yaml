@@ -11,6 +11,7 @@
 #   cards: <css>   one listing per matching element on the page
 #   hints:         text -> borough, for feeds whose addresses don't say the borough
 #   developer:     the site IS a luxury developer: counts as a boujee signal
+#   apply: true    auto-apply on this site (only Reside's Airtable form is supported)
 #   enabled: false skipped (see note)
 # Changing a site's feed/url/cards makes it re-learn that site silently (no old listings as "new").
 # Add a site: copy a block, give it a name and url. Remove one: set enabled: false.
@@ -80,6 +81,7 @@ sites:
     developer: Related
   - name: Reside New York
     url: https://residenewyork.com/property-status/open-market/
+    apply: true                         # auto-apply through its Airtable form (see apply: in config.yaml)
     browser: false                      # page is behind a Cloudflare check; the API isn't
     feed: {type: wp_posts, url: "https://residenewyork.com/wp-json/wp/v2/property?property-status=580,362"}   # open market + open to applications
   - name: RiseBoro (Woodlawn Senior)

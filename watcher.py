@@ -17,11 +17,16 @@ Every run (GitHub Actions, every ~15 min):
      New PDF links are downloaded and scanned the same way.
   4. Tracks failures per site and alerts if a site keeps failing.
   5. Sends a daily check-in so you know it's alive.
+  6. Auto-apply (apply.py): fills in and submits Reside's Airtable form for units
+     under config.yaml's apply.max_rent. Off unless APPLICANT_PROFILE is set.
 
 Env vars:
   TELEGRAM_BOT_TOKEN  (required unless DRY_RUN=1)
   TELEGRAM_CHAT_ID    (optional; found automatically on first run)
-  MODE                normal | test | baseline-report   (default normal)
+  APPLICANT_PROFILE   (optional secret, YAML) your details for auto-apply. Never printed.
+  MODE                normal | test | baseline-report | apply-test   (default normal)
+                      apply-test = fill in the form for any live unit, DON'T submit,
+                      and send you a picture of it on Telegram.
                       baseline-report = re-read every site, send one fresh
                       first-check report, count nothing as new.
   DRY_RUN=1           print messages instead of sending them; don't save state
@@ -48,6 +53,8 @@ import yaml
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+import apply as auto_apply
 
 ROOT = Path(__file__).resolve().parent
 STATE_FILE = Path(os.environ.get("STATE_FILE") or ROOT / "state" / "state.json")
@@ -349,6 +356,17 @@ class Telegram:
             self.sent += 1
             time.sleep(0.4)
 
+    def send_photo(self, png, caption):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{self.token}/sendDocument",
+                              data={"chat_id": self.chat_id, "caption": caption},
+                              files={"document": ("form.png", png, "image/png")}, timeout=60)
+        except requests.RequestException as e:
+            raise RuntimeError(f"Telegram unreachable ({type(e).__name__})") from None
+        if not r.ok:
+            raise RuntimeError(f"Telegram photo failed: {r.status_code}")
+        self.sent += 1
+
 
 def find_chat_id(token):
     try:
@@ -422,11 +440,15 @@ class Fetcher:
         r.raise_for_status()
         return r
 
-    def _browser_get(self, url, timeout_s=60):
-        if self._browser is None:
+    def playwright(self):
+        if self._pw is None:
             from playwright.sync_api import sync_playwright
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch()
+        return self._pw
+
+    def _browser_get(self, url, timeout_s=60):
+        if self._browser is None:
+            self._browser = self.playwright().chromium.launch()
         ctx = self._browser.new_context(user_agent=UA, locale="en-US")
         page = ctx.new_page()
         try:
@@ -755,9 +777,15 @@ def feed_wp_posts(f, site, feed):
                      for t in grp if t.get("taxonomy") in ("property-city", "neighborhood")]
             body = html_text(p["content"]["rendered"])
             addr = re.split(r"\s+[–-]\s+(?:unit|apt|om\b)|\s+apartments?\b", title, maxsplit=1, flags=re.I)[0]
-            out.append(_rec(p["id"], title, addr, find_size(body), find_rent(body), "",
-                            p.get("link") or site["url"],
-                            extra=" ".join(terms) + " " + clip(body, 1500)))
+            soup = BeautifulSoup(p["content"]["rendered"], "html.parser")
+            offer = auto_apply.parse_offer(soup)
+            # The table's rent, not the first $ in the text (that can be a parking fee)
+            rent = _range(min(offer["rents"]), max(offer["rents"])) if offer["rents"] else find_rent(body)
+            rec = _rec(p["id"], title, addr, find_size(body), rent, "",
+                       p.get("link") or site["url"],
+                       extra=" ".join(terms) + " " + clip(body, 1500))
+            rec.update(offer=offer, apply_url=auto_apply.form_link(soup))
+            out.append(rec)
         if len(posts) < 20 or int(r.headers.get("X-WP-TotalPages", page)) <= page:
             break
         page += 1
@@ -1047,6 +1075,92 @@ def build_report(results, title, intro):
     return msg
 
 
+# ----------------------------------------------------------------- auto-apply
+def apply_to_listings(listings, site, cfg, state, m, bj, fetcher, tg):
+    """Apply to every live listing that fits and hasn't been applied to yet.
+    Looks at all live listings, not only new ones, so a failed try is retried."""
+    ac = cfg.get("apply") or {}
+    profile, problems = auto_apply.load_profile()
+    if not ac.get("enabled") or profile is None:
+        return
+    max_rent, where = float(ac["max_rent"]), str(ac.get("where", "zones")).lower()
+    memory = state.setdefault("applied", {})
+    version = auto_apply.tag(os.environ.get("APPLICANT_PROFILE", ""))    # changes when your answers do
+    for rec in listings:
+        t = auto_apply.tag(rec["key"])
+        if memory.get(t, {}).get("s") == "skipped" and memory[t].get("p") != version:
+            memory.pop(t)                     # you changed your answers: look at it again
+        if memory.get(t, {}).get("s", "pending") != "pending" or not rec.get("apply_url") \
+                or not any(r < max_rent for r in rec["offer"]["rents"]):
+            continue
+        text = with_hints(site, rec["text"])
+        kind = m.classify(text)
+        if kind == "skip" or (where != "anywhere" and kind != "area"):
+            continue
+        if where == "zones":
+            address = rec.get("address") or find_address(text)
+            if not bj.zone(text, bj.lookup(address, text), address)[0]:
+                continue
+        info = (f"\n<b>{esc(rec['title'])}</b>\n{detail_line(rec)}\n\n"
+                f"{a(rec['link'], 'Open listing')} · {a(rec['apply_url'], 'Application form')}")
+        no = "; ".join(problems) or auto_apply.eligible(rec["offer"], profile, max_rent)
+        if no:
+            memory[t] = {"s": "skipped", "n": 0, "p": version}
+            tg.send(f"✋ <b>Didn't apply</b>: {esc(no)}\n{info}", loud=bool(problems))
+            continue
+        first = t not in memory
+        status, detail = auto_apply.attempt(rec, profile, max_rent, memory, fetcher.playwright(),
+                                            lambda: save_state(state), dry_run=DRY_RUN)
+        save_state(state)
+        if status == "done":
+            tg.send(f"✅ <b>Applied for you</b>\nUnit picked on the form: {esc(detail)}\n{info}")
+        elif status == "unsure":
+            tg.send("⚠️ <b>Pressed Submit, but couldn't confirm it went through</b>\n"
+                    f"I won't send it again. Please apply by hand to be safe.\n{info}")
+        elif status == "gave_up":
+            tg.send(f"❌ <b>Gave up applying</b>: {esc(detail)}. Please apply by hand.\n{info}")
+        elif status == "retry" and first:
+            tg.send(f"⏳ <b>Couldn't apply yet</b>: {esc(detail)}\n"
+                    f"I'll retry every check. To be fastest, apply by hand now.\n{info}")
+
+
+def apply_test(sites, fetcher, tg):
+    """Fill in the form for any live unit, never submit, and send a picture of it."""
+    profile, problems = auto_apply.load_profile()
+    if problems:
+        tg.send("❌ <b>Auto-apply test</b>: fix the APPLICANT_PROFILE secret:\n• "
+                + "\n• ".join(esc(x) for x in problems))
+        sys.exit("apply-test: the profile secret has problems (details sent on Telegram)")
+    sample = profile is None
+    site = next(s for s in sites if s.get("apply"))
+    recs = [r for r in FEEDS[site["feed"]["type"]](fetcher, site, site["feed"])["listings"]
+            if r["apply_url"] and r["offer"]["rents"]]
+    form = None
+    try:
+        form = auto_apply.ResideForm(fetcher.playwright())
+        form.open(recs[0]["apply_url"].split("?")[0])
+        for rec in recs[:10]:
+            option = form.find_unit(rec["title"], rec["offer"]["rents"], float("inf"))
+            if option:
+                break
+        else:
+            raise auto_apply.ApplyError("none of the live units were in the form's list")
+        form.choose(option)
+        form.fill(auto_apply.SAMPLE if sample else profile)
+        png = form.screenshot()
+    except Exception as e:
+        tg.send(f"❌ <b>Auto-apply test failed</b>: {esc(auto_apply.reason(e))}")
+        sys.exit("apply-test failed: " + auto_apply.reason(e))
+    finally:
+        if form:
+            form.close()
+    note = "sample details, because the APPLICANT_PROFILE secret isn't set" if sample else "your details"
+    if not DRY_RUN:
+        tg.send_photo(png, f"🧪 Auto-apply test: filled in with {note}. NOT submitted. "
+                           "The unit is just an example. Check every field.")
+    print("apply-test OK: form filled in, not submitted")
+
+
 # ----------------------------------------------------------------- main
 def migrate(st, site):
     """Drop old-format memory (the state file was converted once when this
@@ -1100,6 +1214,15 @@ def main():
             + "\n\n<i>This is a test of what a real alert looks like. Nothing to do.</i>")
         return
 
+    if MODE == "apply-test":
+        fetcher = Fetcher()
+        try:
+            apply_test(sites, fetcher, tg)
+        finally:
+            fetcher.close()
+        return
+
+    sites.sort(key=lambda s: not s.get("apply"))     # auto-apply sites first: minutes count
     report_mode = MODE == "baseline-report" or fresh_install
     stats = state.setdefault("stats", {})
     stats.setdefault("since", now.isoformat(timespec="minutes"))
@@ -1198,6 +1321,12 @@ def main():
             mem["n"] = len(listings) if listings is not None else len(lines)
             seen = set(mem.get("seen", []))
             seen_links = set(mem.get("links", []))
+
+            if site.get("apply") and listings and res["how"] == "feed" and not report_mode:
+                try:
+                    apply_to_listings(listings, site, cfg, state, m, bj, fetcher, tg)
+                except Exception as e:        # type only: this log is public
+                    print(f"[{name}] auto-apply error: {type(e).__name__}")
 
             # --- what's live now (for the report)
             if report_mode:
