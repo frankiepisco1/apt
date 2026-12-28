@@ -18,7 +18,7 @@ import yaml
 REQUIRED = ["first_name", "last_name", "phone", "email", "address", "city", "state", "zip",
             "household_size", "income"]
 YES_NO = ["rental_subsidy", "mobility_disability", "hearing_or_visual_disability"]
-MAX_TRIES = 12             # a unit missing from the form is retried this many checks
+MAX_TRIES = 60             # a unit missing from the form is retried this many checks
 SAMPLE = {"first_name": "Sample", "last_name": "Preview", "phone": "2125550100",
           "email": "sample@example.com", "address": "1 Example Street", "apt": "1A",
           "city": "New York", "state": "New York", "zip": "10001", "household_size": 1,
@@ -166,19 +166,22 @@ class ResideForm:
         self.browser = playwright.chromium.launch(channel="chromium")
         self.page = self.browser.new_page(viewport={"width": 1100, "height": 1600}, locale="en-US")
         self.page.set_default_timeout(15000)
+        self.ready = None                     # url already loaded and untouched
 
     def close(self):
         self.browser.close()
 
-    def open(self, url):
+    def open(self, url, fresh=False):
+        if self.ready == url and not fresh:
+            return
         p = self.page
         p.goto(url, wait_until="commit", timeout=45000)
         self.submit_button().wait_for(timeout=45000)
-        p.wait_for_timeout(1500)
         try:
-            p.get_by_role("button", name=re.compile("^Reject All")).click(timeout=3000)
+            p.get_by_role("button", name=re.compile("^Reject All")).click(timeout=2000)
         except Exception:
             pass                              # no cookie banner
+        self.ready = url
 
     def submit_button(self):
         return self.page.get_by_role("button", name="Submit", exact=True)
@@ -191,8 +194,12 @@ class ResideForm:
             p.get_by_role("button", name=re.compile("^Add unit")).click()
             box.wait_for()
         box.fill(query)
-        p.wait_for_timeout(1500)
-        return [t.strip() for t in p.get_by_role("dialog").get_by_role("option").all_inner_texts()]
+        for _ in range(10):                   # up to 2s; done as soon as the results match the search
+            p.wait_for_timeout(200)
+            found = [t.strip() for t in p.get_by_role("dialog").get_by_role("option").all_inner_texts()]
+            if found and all(query.lower() in t.lower() for t in found):
+                break
+        return found
 
     def find_unit(self, title, rents, max_rent):
         street = _street(title)
@@ -285,8 +292,13 @@ def attempt(rec, profile, max_rent, memory, playwright, save, dry_run=False, for
     clicked = False
     try:
         form = form_cls(playwright)
-        form.open(rec["apply_url"].split("?")[0])
+        url = rec["apply_url"].split("?")[0]
+        warm = getattr(form, "ready", None) == url
+        form.open(url)
         option = form.find_unit(rec["title"], rec["offer"]["rents"], max_rent)
+        if not option and warm:               # opened before this unit was added? reload once
+            form.open(url, fresh=True)
+            option = form.find_unit(rec["title"], rec["offer"]["rents"], max_rent)
         if not option:
             raise ApplyError("the unit isn't in the form's list yet")
         form.choose(option)

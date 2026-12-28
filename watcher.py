@@ -764,7 +764,7 @@ def feed_wp_page(f, site, feed):
 def feed_wp_posts(f, site, feed):
     """WordPress custom post type list (e.g. Reside's 'property' posts)."""
     out, page = [], 1
-    while page <= 15:
+    while page <= feed.get("max_pages", 15):
         r = f.s.get(feed["url"], params={"per_page": 20, "page": page, "_embed": "wp:term"},
                     timeout=(10, 60))
         if r.status_code == 400 and page > 1:     # past the last page
@@ -1076,7 +1076,60 @@ def build_report(results, title, intro):
 
 
 # ----------------------------------------------------------------- auto-apply
-def apply_to_listings(listings, site, cfg, state, m, bj, fetcher, tg):
+class QuickApply:
+    """Low-rent units can be gone in minutes, so between (and after) the other sites
+    this keeps rereading Reside's newest listings, with the form already open."""
+    def __init__(self, sites, cfg, state, m, bj, fetcher, tg):
+        ac = cfg.get("apply") or {}
+        profile, problems = auto_apply.load_profile()
+        self.site = next((s for s in sites if s.get("apply")), None)
+        self.on = bool(self.site and ac.get("enabled") and profile and not problems and not DRY_RUN)
+        self.every, self.keep_going = float(ac.get("recheck_seconds", 20)), float(ac.get("keep_checking_seconds", 0))
+        self.args = (cfg, state, m, bj, fetcher, tg)
+        self.fetcher, self.form, self.url = fetcher, None, None
+        self.last, self.checks, self.errors = time.time(), 0, 0
+
+    def take_form(self, playwright):
+        form, self.form = self.form, None
+        return form or auto_apply.ResideForm(playwright)
+
+    def warm_up(self):
+        if self.form is None and self.url:
+            form = auto_apply.ResideForm(self.fetcher.playwright())
+            try:
+                form.open(self.url)
+                self.form = form
+            except Exception:
+                form.close()
+
+    def check(self):
+        if not self.on or time.time() - self.last < self.every:
+            return
+        try:
+            feed = dict(self.site["feed"], max_pages=1)
+            listings = FEEDS[feed["type"]](self.fetcher, self.site, feed)["listings"]
+            self.url = self.url or next((r["apply_url"].split("?")[0] for r in listings if r["apply_url"]), None)
+            apply_to_listings(listings, self.site, *self.args, form_cls=self.take_form)
+            self.warm_up()
+            self.checks, self.errors = self.checks + 1, 0
+        except Exception as e:                # type only: this log is public
+            print(f"[quick check] {type(e).__name__}")
+            self.errors += 1
+            self.on = self.errors < 3         # site is struggling or blocking: stop until next run
+        self.last = time.time()
+
+    def finish(self, started):
+        while self.on and time.time() - started < self.keep_going:
+            self.check()
+            time.sleep(1)
+        if self.form:
+            try:
+                self.form.close()
+            except Exception:
+                pass
+
+
+def apply_to_listings(listings, site, cfg, state, m, bj, fetcher, tg, form_cls=auto_apply.ResideForm):
     """Apply to every live listing that fits and hasn't been applied to yet.
     Looks at all live listings, not only new ones, so a failed try is retried."""
     ac = cfg.get("apply") or {}
@@ -1110,7 +1163,7 @@ def apply_to_listings(listings, site, cfg, state, m, bj, fetcher, tg):
             continue
         first = t not in memory
         status, detail = auto_apply.attempt(rec, profile, max_rent, memory, fetcher.playwright(),
-                                            lambda: save_state(state), dry_run=DRY_RUN)
+                                            lambda: save_state(state), dry_run=DRY_RUN, form_cls=form_cls)
         save_state(state)
         if status == "done":
             tg.send(f"✅ <b>Applied for you</b>\nUnit picked on the form: {esc(detail)}\n{info}")
@@ -1170,6 +1223,7 @@ def migrate(st, site):
 
 
 def main():
+    started = time.time()
     cfg, sites_cfg = load_yaml("config.yaml"), load_yaml("sites.yaml")
     sites = [s for s in sites_cfg["sites"] if s.get("enabled", True)]
     if ONLY:
@@ -1259,8 +1313,10 @@ def main():
                 tg.send(listing_message("area_pdf" if pdf else "area", rec, site, now),
                         loud=area_mode == "loud")
 
+    quick = QuickApply([] if report_mode else sites, cfg, state, m, bj, fetcher, tg)
     try:
         for site in sites:
+            quick.check()
             name, url = site["name"], site["url"]
             st = state["sites"].setdefault(name, {})
             migrate(st, site)
@@ -1413,6 +1469,7 @@ def main():
                 for k in [k for k in st["m"] if k != res["method"]][:-1]:
                     st["m"].pop(k)
             save_state(state)   # save as we go, so a crash doesn't repeat alerts
+        quick.finish(started)
     finally:
         fetcher.close()
 
@@ -1447,7 +1504,7 @@ def main():
 
     save_state(state)
     print(f"Done. {len(sites)} sites, {tg.sent} Telegram messages sent, "
-          f"{bj.lookups} building lookups.")
+          f"{bj.lookups} building lookups, {quick.checks} quick rechecks.")
     for r in results:
         print(f"  {r['site']['name']:32} {r['status']:5} {r['how']:8} {r['reason']}")
 
