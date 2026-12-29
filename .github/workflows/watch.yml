@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: main                # the newest memory, not the one from when this run was queued
 
       - uses: actions/setup-python@v6
         with:
@@ -56,5 +58,10 @@ jobs:
           git add state/
           git diff --cached --quiet && exit 0
           git commit -m "Update seen listings" -q
-          git pull --rebase -q || true
-          git push -q
+          # Only one run works at a time, so on a conflict this run's memory is the newest: keep it
+          for i in 1 2 3; do
+            git pull --rebase -X theirs -q && git push -q && exit 0
+            git rebase --abort 2>/dev/null || true
+            sleep 3
+          done
+          exit 1

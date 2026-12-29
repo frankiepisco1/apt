@@ -1103,7 +1103,7 @@ class QuickApply:
                 form.close()
 
     def check(self):
-        if not self.on or time.time() - self.last < self.every:
+        if not self.on or time.time() - self.last < min(self.every * 2 ** self.errors, 90):
             return
         try:
             feed = dict(self.site["feed"], max_pages=1)
@@ -1114,8 +1114,7 @@ class QuickApply:
             self.checks, self.errors = self.checks + 1, 0
         except Exception as e:                # type only: this log is public
             print(f"[quick check] {type(e).__name__}")
-            self.errors += 1
-            self.on = self.errors < 3         # site is struggling or blocking: stop until next run
+            self.errors += 1                  # site is struggling: wait longer before each retry
         self.last = time.time()
 
     def finish(self, started):

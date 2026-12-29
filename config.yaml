@@ -66,7 +66,7 @@ apply:
   where: zones             # zones = your boujee zones above (no boujee signal needed)
                            # area = all of Brooklyn/Manhattan    anywhere = every borough
   recheck_seconds: 20      # between checks, reread Reside's newest listings this often
-  keep_checking_seconds: 235   # each run keeps rechecking until this long after it started
+  keep_checking_seconds: 205   # each run keeps rechecking until this long after it started
                                # (fits a timer that starts a run every 5 minutes)
 
 # Location you want
