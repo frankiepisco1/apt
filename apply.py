@@ -1,5 +1,7 @@
 """
-Auto-apply: fills in and submits Reside New York's Airtable application form.
+Auto-apply: watches Reside New York's Airtable application form, and fills it in
+and submits it. The form lists every open unit ("21 Meserole Street - Apt 3A - $2645.81 -"),
+often including ones the website doesn't show.
 
 The applicant's details come ONLY from the APPLICANT_PROFILE secret (YAML).
 This repo and its run logs are public, so nothing in here may print a profile
@@ -12,13 +14,14 @@ import hashlib
 import hmac
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 import yaml
 
 REQUIRED = ["first_name", "last_name", "phone", "email", "address", "city", "state", "zip",
             "household_size", "income"]
 YES_NO = ["rental_subsidy", "mobility_disability", "hearing_or_visual_disability"]
-MAX_TRIES = 60             # a unit missing from the form is retried this many checks
+MAX_TRIES = 15             # failed tries per unit before giving up
 SAMPLE = {"first_name": "Sample", "last_name": "Preview", "phone": "2125550100",
           "email": "sample@example.com", "address": "1 Example Street", "apt": "1A",
           "city": "New York", "state": "New York", "zip": "10001", "household_size": 1,
@@ -102,17 +105,9 @@ def parse_offer(soup):
     return {"rents": rents, "limits": limits}
 
 
-def form_link(soup):
-    for el in soup.find_all("a", href=True):
-        if re.match(r"https://airtable\.com/app\w+/pag\w+/form", el["href"]):
-            return el["href"]
-    return ""
-
-
 def eligible(offer, profile, max_rent):
     """None if this should be applied to, else the plain-English reason not to."""
-    rents = [r for r in offer.get("rents", []) if r < max_rent]
-    if not rents:
+    if not any(r < max_rent for r in offer.get("rents", [])):
         return "rent"
     limits = offer.get("limits") or {}
     if limits:
@@ -159,7 +154,85 @@ def pick_option(title, rents, options, max_rent):
     return None
 
 
+def parse_unit(text):
+    """'376 Franklin Ave - Apt 2C - $1161.02 - MI' -> its parts, or None if there's no single rent."""
+    m = re.fullmatch(r"(.+?)(?:\s+-\s+Apt\b[\s:.]*(.*?))?\s+-\s+\$\s*(\d[\d,]*(?:\.\d+)?)\s*(?:-\s*(.*))?",
+                     " ".join(text.split()))
+    if not m:
+        return None
+    return {"address": m.group(1), "unit": m.group(2) or "", "rent": float(m.group(3).replace(",", "")),
+            "note": (m.group(4) or "").strip(" -")}
+
+
+def reserved(note, profile):
+    """Reads a unit's tag (MI, HI-VI, Senior 60+). None = open to you, else ('no' | 'unsure', why)."""
+    left = note
+    for words, key, who in ((r"\bMI\b|mobility[\w -]*", "mobility_disability", "someone with a mobility disability"),
+                            (r"\b(?:HI|VI|HV)\b|hearing[\w -]*|visual[\w -]*|vision[\w -]*",
+                             "hearing_or_visual_disability", "someone with a hearing or vision disability")):
+        if re.search(words, left, re.I):
+            if not profile[key]:
+                return "no", f"it's marked “{note}”, which looks reserved for {who}"
+            left = re.sub(words, "", left, flags=re.I)
+    if re.search(r"senior|\b(55|60|62|65)\s*\+", left, re.I):
+        return "no", f"it's marked “{note}”, which looks reserved for seniors"
+    if re.search(r"[a-z0-9]", left, re.I):
+        return "unsure", f"it's marked “{note}”, and I don't know what that means"
+    return None
+
+
+# ----------------------------------------------------------------- where a unit is
+WORDS = {"st": "street", "ave": "avenue", "av": "avenue", "blvd": "boulevard", "pl": "place", "rd": "road",
+         "pkwy": "parkway", "dr": "drive", "ct": "court", "ter": "terrace", "sq": "square", "ln": "lane",
+         "e": "east", "w": "west", "n": "north", "s": "south"}
+BOROUGHS = ["Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island"]
+
+# A borough's name, but not a street named after one (Manhattan Ave is in Greenpoint)
+NAMED = re.compile(r"\b(manhattan|brooklyn|queens|bronx|staten island)\b"
+                   r"(?!\s+(?:ave|avenue|st|street|blvd|boulevard|plaza|pl|place|rd|road|pkwy|parkway|ter|terrace)\b)", re.I)
+
+
+def split_address(text):
+    """'1601 Dekalb Ave - 3 Bedroom' -> ('1601', 'dekalb avenue')"""
+    text = NAMED.sub(",", re.sub(r"^.*\baka\b", "", text, flags=re.I))
+    m = re.search(r"\b(\d+(?:-\d+)?)\s+([^,]*)", re.split(r"\s+[-–|]\s+", text)[0])
+    if not m:
+        return None
+    words = [re.sub(r"^(\d+)(st|nd|rd|th)$", r"\1", x) for x in re.findall(r"[a-z0-9]+", m.group(2).lower())]
+    out = []
+    for i, x in enumerate(words):
+        if x in ("apartment", "apartments", "ny"):
+            break
+        out.append(WORDS.get(x, x))
+    return (m.group(1), " ".join(out)) if out else None
+
+
+def find_places(address, get):
+    """{borough: {nb, zip}} for every borough that really has this address. get(text) -> GeoSearch features."""
+    want = split_address(address)
+    if not want:
+        return {}
+    named = [x.title() for x in NAMED.findall(address)][:1]
+    numbers = [want[0]] + ([want[0].split("-")[0]] if "-" in want[0] else [])    # '550-554' -> try 550
+    for number in numbers:
+        def one(boro):
+            for f in get(f"{number} {want[1]}, {boro}"):
+                p = f["properties"]
+                if p.get("borough") == boro and \
+                        split_address(f"{p.get('housenumber', '')} {p.get('street', '')}") == (number, want[1]):
+                    return {"nb": p.get("neighbourhood", ""), "zip": p.get("postalcode", "")}
+        with ThreadPoolExecutor(5) as pool:
+            boros = named or BOROUGHS
+            hits = {b: x for b, x in zip(boros, pool.map(one, boros)) if x}
+        if hits:
+            return hits
+    return {}
+
+
 # ----------------------------------------------------------------- the form
+FORM_URL = "https://airtable.com/appsseXTOVx59HC0W/pagcVengefPFQvMZC/form"
+
+
 class ResideForm:
     def __init__(self, playwright):
         # channel="chromium" = the full browser; the form stays blank in the cut-down headless one
@@ -186,28 +259,36 @@ class ResideForm:
     def submit_button(self):
         return self.page.get_by_role("button", name="Submit", exact=True)
 
-    def options(self, query):
-        """Search the unit picker; returns the entries shown."""
+    def search(self):
         p = self.page
         box = p.get_by_role("dialog").get_by_placeholder("Search")
         if not box.count():
             p.get_by_role("button", name=re.compile("^Add unit")).click()
             box.wait_for()
-        box.fill(query)
-        for _ in range(10):                   # up to 2s; done as soon as the results match the search
-            p.wait_for_timeout(200)
-            found = [t.strip() for t in p.get_by_role("dialog").get_by_role("option").all_inner_texts()]
-            if found and all(query.lower() in t.lower() for t in found):
-                break
-        return found
+        return box
 
-    def find_unit(self, title, rents, max_rent):
-        street = _street(title)
-        for q in (street or ()):
-            opt = pick_option(title, rents, self.options(q), max_rent)
-            if opt:
-                return opt
-        return None
+    def units(self):
+        """Every unit on the form right now: [(permanent id, text)]. Each call asks Airtable again."""
+        box = self.search()
+        self.query = "" if getattr(self, "query", "") else "$"     # both list everything; changing it reloads
+        with self.page.expect_response(lambda r: "listRowsMatchingNameAndFilters" in r.url) as got:
+            box.fill(self.query)
+        data = got.value.json()["data"]
+        if data.get("hasMoreResults"):
+            print("[form] warning: more units than one search returns")
+        return [(row["id"], " ".join(str(next(iter(row["cellValuesByColumnId"].values()), "")).split()))
+                for row in data["rowResults"]]
+
+    def find(self, text):
+        """Bring one unit up in the picker, ready to click."""
+        plain = lambda t: " ".join(t.split())
+        self.search().fill(text.split(" - $")[0])
+        for _ in range(25):
+            self.page.wait_for_timeout(120)
+            for shown in self.page.get_by_role("dialog").get_by_role("option").all_inner_texts():
+                if plain(shown) == text:
+                    return shown.strip()
+        raise ApplyError("the unit was taken off the form")
 
     def choose(self, option):
         p = self.page
@@ -282,50 +363,27 @@ def reason(e):
 
 
 # ----------------------------------------------------------------- one listing
-def attempt(rec, profile, max_rent, memory, playwright, save, dry_run=False, form_cls=ResideForm):
-    """Try to apply once. memory is state['applied'].
-    Returns (status, detail): done | unsure | retry | gave_up | dry_run.
-    The listing is marked BEFORE Submit is pressed, so it can never be sent twice."""
+def attempt(rec, profile, memory, form, save):
+    """Try to apply once with an open form. rec = {'key', 'text'}; memory is state['applied'].
+    Returns (status, detail): done | unsure | retry | gave_up.
+    The unit is marked BEFORE Submit is pressed, so it can never be sent twice."""
     t = tag(rec["key"])
     entry = memory.setdefault(t, {"s": "pending", "n": 0})
-    form = None
     clicked = False
     try:
-        form = form_cls(playwright)
-        url = rec["apply_url"].split("?")[0]
-        warm = getattr(form, "ready", None) == url
-        form.open(url)
-        option = form.find_unit(rec["title"], rec["offer"]["rents"], max_rent)
-        if not option and warm:               # opened before this unit was added? reload once
-            form.open(url, fresh=True)
-            option = form.find_unit(rec["title"], rec["offer"]["rents"], max_rent)
-        if not option:
-            raise ApplyError("the unit isn't in the form's list yet")
-        form.choose(option)
+        form.choose(form.find(rec["text"]))
         form.fill(profile)
-        if dry_run:
-            memory.pop(t)
-            return "dry_run", option
         entry["s"] = "unsure"
         save()
         clicked = True
         ok = form.submit()
         entry["s"] = "done" if ok else "unsure"
-        return entry["s"], option
+        return entry["s"], ""
     except Exception as e:
         if clicked:
             return "unsure", ""
-        if dry_run:
-            memory.pop(t, None)
-            return "retry", reason(e)
         entry.update(s="pending", n=entry["n"] + 1)
         if entry["n"] >= MAX_TRIES:
             entry["s"] = "gave_up"
             return "gave_up", reason(e)
         return "retry", reason(e)
-    finally:
-        if form:
-            try:
-                form.close()
-            except Exception:
-                pass

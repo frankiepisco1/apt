@@ -35,9 +35,6 @@ class OfferTests(unittest.TestCase):
                   "<td>$162,446 – $168,480</td></tr></table>")
         self.assertEqual(o, {"rents": [4349], "limits": {2: [162446, 168480]}})
 
-    def test_form_link(self):
-        self.assertTrue(ap.form_link(BeautifulSoup(TABLE, "html.parser")).startswith("https://airtable.com/"))
-
     def test_eligibility(self):
         ok = lambda **k: ap.eligible(offer(), dict(PROFILE, **k), 1200)
         self.assertIsNone(ok())
@@ -81,15 +78,65 @@ class ProfileTests(unittest.TestCase):
                       ap.load_profile(self.GOOD.replace("rental_subsidy: no\n", ""))[1])
 
 
-class FakeForm:
-    unit, ok, boom, submits = "opt", True, False, 0
+class UnitTests(unittest.TestCase):
+    def test_parse(self):
+        u = ap.parse_unit("376 Franklin Ave - Apt 2C - $1161.02 - MI")
+        self.assertEqual(u, {"address": "376 Franklin Ave", "unit": "2C", "rent": 1161.02, "note": "MI"})
+        u = ap.parse_unit("1601 Dekalb Ave - 3 Bedroom - Apt 201 - $3031 - HI-VI")
+        self.assertEqual((u["address"], u["unit"], u["note"]), ("1601 Dekalb Ave - 3 Bedroom", "201", "HI-VI"))
+        self.assertEqual(ap.parse_unit("21 Meserole Street - Apt 3A - $2,645.81 -")["rent"], 2645.81)
+        self.assertIsNone(ap.parse_unit("no rent here"))
 
-    def __init__(self, pw): pass
-    def open(self, url): pass
-    def find_unit(self, *a): return self.unit
+    def test_reserved(self):
+        me, mob = PROFILE, dict(PROFILE, mobility_disability=True)
+        self.assertIsNone(ap.reserved("", me))
+        self.assertEqual(ap.reserved("MI", me)[0], "no")
+        self.assertIsNone(ap.reserved("MI", mob))
+        self.assertEqual(ap.reserved("HI-VI", mob)[0], "no")
+        self.assertEqual(ap.reserved("Senior Preferece 60+", me)[0], "no")
+        self.assertEqual(ap.reserved("Municipal", me)[0], "unsure")
+
+
+def fake_geo(*known):
+    """known: (number, STREET, borough, neighborhood)"""
+    def get(text):
+        return [{"properties": {"housenumber": n, "street": s, "borough": b, "neighbourhood": nb, "postalcode": ""}}
+                for n, s, b, nb in known if text.endswith(b)]
+    return get
+
+
+class PlaceTests(unittest.TestCase):
+    def test_needs_the_whole_street_name(self):
+        get = fake_geo(("102", "CENTRAL PARK SOUTH", "Manhattan", "Midtown West"),
+                       ("102", "CENTRAL AVENUE", "Brooklyn", "Bushwick"))
+        self.assertEqual(list(ap.find_places("102 Central Ave", get)), ["Brooklyn"])
+
+    def test_two_boroughs_and_named_borough(self):
+        get = fake_geo(("100", "BROADWAY", "Manhattan", "FiDi"), ("100", "BROADWAY", "Brooklyn", "Williamsburg"))
+        self.assertEqual(len(ap.find_places("100 Broadway", get)), 2)
+        self.assertEqual(list(ap.find_places("100 Broadway Brooklyn", get)), ["Brooklyn"])
+
+    def test_streets_named_after_boroughs(self):
+        get = fake_geo(("1024", "MANHATTAN AVENUE", "Brooklyn", "Greenpoint"), ("1613", "BROOKLYN AVENUE", "Brooklyn", "x"))
+        self.assertEqual(list(ap.find_places("1024 Manhattan Ave", get)), ["Brooklyn"])
+        self.assertEqual(list(ap.find_places("1613 Brooklyn Ave", get)), ["Brooklyn"])
+
+    def test_spellings_ranges_and_names(self):
+        self.assertTrue(ap.find_places("100 South 9th St", fake_geo(("100", "SOUTH 9 STREET", "Brooklyn", "x"))))
+        self.assertTrue(ap.find_places("550-554 Trinity Avenue", fake_geo(("550", "TRINITY AVENUE", "Bronx", "x"))))
+        self.assertEqual(ap.find_places("Williamsburg Apex", fake_geo()), {})
+
+
+class FakeForm:
+    gone, ok, boom, submits = False, True, False, 0
+
+    def find(self, text):
+        if self.gone:
+            raise ap.ApplyError("gone")
+        return text
+
     def choose(self, o): pass
     def fill(self, p): pass
-    def close(self): pass
 
     def submit(self):
         type(self).submits += 1
@@ -99,36 +146,30 @@ class FakeForm:
 
 
 class AttemptTests(unittest.TestCase):
-    REC = {"key": "1", "title": "x", "apply_url": "https://airtable.com/a", "offer": {"rents": [900]}}
+    REC = {"key": "rec1", "text": "1 A St - Apt 1 - $900 -"}
 
-    def run_it(self, mem, dry=False, **kw):
+    def run_it(self, mem, **kw):
         cls = type("F", (FakeForm,), dict(kw, submits=0))
         saved = []
-        res = ap.attempt(self.REC, PROFILE, 1200, mem, None,
-                         lambda: saved.append(mem[ap.tag("1")]["s"]), dry, cls)
+        res = ap.attempt(self.REC, PROFILE, mem, cls(), lambda: saved.append(mem[ap.tag("rec1")]["s"]))
         return res, cls.submits, saved
 
     def test_marked_before_submit(self):
         mem = {}
         (status, _), n, saved = self.run_it(mem)
-        self.assertEqual((status, n, saved, mem[ap.tag("1")]["s"]), ("done", 1, ["unsure"], "done"))
+        self.assertEqual((status, n, saved, mem[ap.tag("rec1")]["s"]), ("done", 1, ["unsure"], "done"))
 
     def test_unconfirmed_is_never_retried(self):
         for kw in ({"ok": False}, {"boom": True}):
             mem = {}
             res, _, _ = self.run_it(mem, **kw)
-            self.assertEqual((res[0], mem[ap.tag("1")]["s"]), ("unsure", "unsure"))
+            self.assertEqual((res[0], mem[ap.tag("rec1")]["s"]), ("unsure", "unsure"))
             self.assertNotIn("secret", res[1])
 
-    def test_missing_unit_retries_then_gives_up(self):
+    def test_failure_retries_then_gives_up(self):
         mem = {}
-        out = [self.run_it(mem, unit=None)[0][0] for _ in range(ap.MAX_TRIES)]
+        out = [self.run_it(mem, gone=True)[0][0] for _ in range(ap.MAX_TRIES)]
         self.assertEqual(out, ["retry"] * (ap.MAX_TRIES - 1) + ["gave_up"])
-
-    def test_dry_run_never_submits(self):
-        mem = {}
-        res, n, _ = self.run_it(mem, dry=True)
-        self.assertEqual((res[0], n, mem), ("dry_run", 0, {}))
 
 
 if __name__ == "__main__":

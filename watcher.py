@@ -17,8 +17,8 @@ Every run (GitHub Actions, every ~15 min):
      New PDF links are downloaded and scanned the same way.
   4. Tracks failures per site and alerts if a site keeps failing.
   5. Sends a daily check-in so you know it's alive.
-  6. Auto-apply (apply.py): fills in and submits Reside's Airtable form for units
-     under config.yaml's apply.max_rent. Off unless APPLICANT_PROFILE is set.
+  6. Auto-apply (apply.py): watches the units on Reside's Airtable form every few
+     seconds and applies to ones under config.yaml's apply.max_rent. Off unless APPLICANT_PROFILE is set.
 
 Env vars:
   TELEGRAM_BOT_TOKEN  (required unless DRY_RUN=1)
@@ -784,7 +784,7 @@ def feed_wp_posts(f, site, feed):
             rec = _rec(p["id"], title, addr, find_size(body), rent, "",
                        p.get("link") or site["url"],
                        extra=" ".join(terms) + " " + clip(body, 1500))
-            rec.update(offer=offer, apply_url=auto_apply.form_link(soup))
+            rec["offer"] = offer
             out.append(rec)
         if len(posts) < 20 or int(r.headers.get("X-WP-TotalPages", page)) <= page:
             break
@@ -1076,107 +1076,169 @@ def build_report(results, title, intro):
 
 
 # ----------------------------------------------------------------- auto-apply
-class QuickApply:
-    """Low-rent units can be gone in minutes, so between (and after) the other sites
-    this keeps rereading Reside's newest listings, with the form already open."""
-    def __init__(self, sites, cfg, state, m, bj, fetcher, tg):
+class FormWatch:
+    """Watches the unit list on Reside's application form every few seconds (between the
+    other sites, then until the run's time is up) and applies the moment one fits."""
+    def __init__(self, sites, cfg, state, bj, fetcher, tg):
         ac = cfg.get("apply") or {}
-        profile, problems = auto_apply.load_profile()
         self.site = next((s for s in sites if s.get("apply")), None)
-        self.on = bool(self.site and ac.get("enabled") and profile and not problems and not DRY_RUN)
-        self.every, self.keep_going = float(ac.get("recheck_seconds", 20)), float(ac.get("keep_checking_seconds", 0))
-        self.args = (cfg, state, m, bj, fetcher, tg)
-        self.fetcher, self.form, self.url = fetcher, None, None
-        self.last, self.checks, self.errors = time.time(), 0, 0
+        self.profile, self.problems = auto_apply.load_profile()
+        self.on = bool(self.site and ac.get("enabled") and self.profile is not None and not DRY_RUN)
+        self.max_rent, self.where = float(ac.get("max_rent", 0)), str(ac.get("where", "zones")).lower()
+        self.every, self.keep_going = float(ac.get("recheck_seconds", 5)), float(ac.get("keep_checking_seconds", 0))
+        self.state, self.bj, self.fetcher, self.tg = state, bj, fetcher, tg
+        self.memory = state.setdefault("applied", {})
+        self.places = state.setdefault("places", {})
+        self.version = auto_apply.tag(os.environ.get("APPLICANT_PROFILE", ""))   # changes when your answers do
+        self.listings = []                    # Reside's website listings, for income limits
+        self.form, self.last, self.checks, self.errors, self.n, self.geo_fails = None, 0, 0, 0, 0, {}
 
-    def take_form(self, playwright):
-        form, self.form = self.form, None
-        return form or auto_apply.ResideForm(playwright)
-
-    def warm_up(self):
-        if self.form is None and self.url:
-            form = auto_apply.ResideForm(self.fetcher.playwright())
-            try:
-                form.open(self.url)
-                self.form = form
-            except Exception:
-                form.close()
-
+    # --- the loop
     def check(self):
         if not self.on or time.time() - self.last < min(self.every * 2 ** self.errors, 90):
             return
         try:
-            feed = dict(self.site["feed"], max_pages=1)
-            listings = FEEDS[feed["type"]](self.fetcher, self.site, feed)["listings"]
-            self.url = self.url or next((r["apply_url"].split("?")[0] for r in listings if r["apply_url"]), None)
-            apply_to_listings(listings, self.site, *self.args, form_cls=self.take_form)
-            self.warm_up()
+            if self.form is None:
+                self.form = auto_apply.ResideForm(self.fetcher.playwright())
+                self.form.open(auto_apply.FORM_URL)
+            units = self.form.units()
+            self.n = len(units)
+            for key, text in units:
+                self.consider(key, text)
             self.checks, self.errors = self.checks + 1, 0
+        except FormUsed:
+            self.errors = 0
+            self.last = time.time()
+            return
         except Exception as e:                # type only: this log is public
-            print(f"[quick check] {type(e).__name__}")
-            self.errors += 1                  # site is struggling: wait longer before each retry
+            print(f"[form] {type(e).__name__}")
+            self.errors = min(self.errors + 1, 6)
+            self.close()
         self.last = time.time()
 
     def finish(self, started):
         while self.on and time.time() - started < self.keep_going:
             self.check()
-            time.sleep(1)
-        if self.form:
+            time.sleep(0.5)
+        self.close()
+
+    def close(self):
+        form, self.form = self.form, None
+        if form:
             try:
-                self.form.close()
+                form.close()
             except Exception:
                 pass
 
-
-def apply_to_listings(listings, site, cfg, state, m, bj, fetcher, tg, form_cls=auto_apply.ResideForm):
-    """Apply to every live listing that fits and hasn't been applied to yet.
-    Looks at all live listings, not only new ones, so a failed try is retried."""
-    ac = cfg.get("apply") or {}
-    profile, problems = auto_apply.load_profile()
-    if not ac.get("enabled") or profile is None:
-        return
-    max_rent, where = float(ac["max_rent"]), str(ac.get("where", "zones")).lower()
-    memory = state.setdefault("applied", {})
-    version = auto_apply.tag(os.environ.get("APPLICANT_PROFILE", ""))    # changes when your answers do
-    for rec in listings:
-        t = auto_apply.tag(rec["key"])
-        if memory.get(t, {}).get("s") == "skipped" and memory[t].get("p") != version:
-            memory.pop(t)                     # you changed your answers: look at it again
-        if memory.get(t, {}).get("s", "pending") != "pending" or not rec.get("apply_url") \
-                or not any(r < max_rent for r in rec["offer"]["rents"]):
-            continue
-        text = with_hints(site, rec["text"])
-        kind = m.classify(text)
-        if kind == "skip" or (where != "anywhere" and kind != "area"):
-            continue
-        if where == "zones":
-            address = rec.get("address") or find_address(text)
-            if not bj.zone(text, bj.lookup(address, text), address)[0]:
-                continue
-        info = (f"\n<b>{esc(rec['title'])}</b>\n{detail_line(rec)}\n\n"
-                f"{a(rec['link'], 'Open listing')} · {a(rec['apply_url'], 'Application form')}")
-        no = "; ".join(problems) or auto_apply.eligible(rec["offer"], profile, max_rent)
-        if no:
-            memory[t] = {"s": "skipped", "n": 0, "p": version}
-            tg.send(f"✋ <b>Didn't apply</b>: {esc(no)}\n{info}", loud=bool(problems))
-            continue
-        first = t not in memory
-        status, detail = auto_apply.attempt(rec, profile, max_rent, memory, fetcher.playwright(),
-                                            lambda: save_state(state), dry_run=DRY_RUN, form_cls=form_cls)
-        save_state(state)
+    # --- one unit
+    def consider(self, key, text):
+        unit, t = auto_apply.parse_unit(text), auto_apply.tag(key)
+        if not unit or unit["rent"] >= self.max_rent:
+            return
+        old = self.memory.get(t, {})
+        if old.get("s", "pending") != "pending" and not (old["s"] == "skipped" and old.get("p") != self.version):
+            return
+        zone, hood = self.locate(unit)
+        if zone == "out" or zone == "later":
+            return
+        info = self.info(unit, hood)
+        res = auto_apply.reserved(unit["note"], self.profile) if not self.problems else None
+        listing = None if self.problems or res else self.listing_for(text)
+        no = "; ".join(self.problems) or (res and res[1]) or \
+            (listing and auto_apply.eligible(listing["offer"], self.profile, self.max_rent))
+        unsure = zone == "unknown" or (res and res[0] == "unsure")
+        if no or unsure:
+            self.memory[t] = {"s": "skipped", "n": 0, "p": self.version}
+            save_state(self.state)
+            if unsure and not self.problems and not (res and res[0] == "no"):
+                why = no or "I couldn't tell which neighborhood it's in"
+                self.tg.send(f"❓ <b>Do you want this one?</b> I didn't apply: {esc(why)}.\n"
+                             f"If it's right for you, apply now.\n\n{info}")
+            else:
+                self.tg.send(f"✋ <b>Didn't apply</b>: {esc(no)}\n\n{info}", loud=bool(self.problems))
+            return
+        first = t not in self.memory
+        status, detail = auto_apply.attempt({"key": key, "text": text}, self.profile, self.memory, self.form,
+                                            lambda: save_state(self.state))
+        save_state(self.state)
+        self.close()                          # used up; the next check opens a fresh one
         if status == "done":
-            tg.send(f"✅ <b>Applied for you</b>\nUnit picked on the form: {esc(detail)}\n{info}")
+            self.tg.send(f"✅ <b>Applied for you!</b>\n\n{info}\n\n"
+                         "📧 <b>Look out for an email from Reside New York</b> (check spam too).")
         elif status == "unsure":
-            tg.send("⚠️ <b>Pressed Submit, but couldn't confirm it went through</b>\n"
-                    f"I won't send it again. Please apply by hand to be safe.\n{info}")
+            self.tg.send("⚠️ <b>Pressed Submit, but couldn't confirm it went through</b>\n"
+                         f"I won't send it again. Watch for an email from Reside, or apply by hand to be safe.\n\n{info}")
         elif status == "gave_up":
-            tg.send(f"❌ <b>Gave up applying</b>: {esc(detail)}. Please apply by hand.\n{info}")
-        elif status == "retry" and first:
-            tg.send(f"⏳ <b>Couldn't apply yet</b>: {esc(detail)}\n"
-                    f"I'll retry every check. To be fastest, apply by hand now.\n{info}")
+            self.tg.send(f"❌ <b>Gave up applying</b>: {esc(detail)}. Try applying by hand.\n\n{info}")
+        elif first:
+            self.tg.send(f"⏳ <b>Couldn't apply yet</b>: {esc(detail)}\n"
+                         f"I'm retrying. To be fastest, apply by hand now.\n\n{info}")
+        raise FormUsed
+
+    def info(self, unit, hood):
+        apt = f", Apt {unit['unit']}" if unit["unit"] else ""
+        return (f"📍 {esc(hood or 'Neighborhood unknown')}\n💵 ${unit['rent']:,.2f} a month\n"
+                f"🏠 {esc(unit['address'] + apt)}\n\n{a(auto_apply.FORM_URL, 'Application form')}")
+
+    def locate(self, unit):
+        """('in' | 'out' | 'unknown' | 'later', 'Neighborhood, Borough')"""
+        address = unit["address"]
+        key = h(address)
+        if key not in self.places:
+            def get(text):
+                r = requests.get("https://geosearch.planninglabs.nyc/v2/search",
+                                 params={"text": text, "size": 3}, timeout=(5, 10))
+                r.raise_for_status()
+                return r.json().get("features") or []
+            try:
+                self.places[key] = auto_apply.find_places(address, get)
+            except Exception:                 # lookup is down: try again shortly, then ask you
+                self.geo_fails[key] = self.geo_fails.get(key, 0) + 1
+                if self.geo_fails[key] < 3:
+                    return "later", ""
+        places = self.places.get(key) or {}
+        verdicts, hoods = set(), []
+        for boro, p in places.items():
+            ok = self.bj.zone("", {"borough": boro, "nb": p["nb"], "zip": p["zip"], "cd": 0})[0]
+            if self.where == "anywhere" or (self.where == "area" and boro in ("Brooklyn", "Manhattan")):
+                ok = True
+            verdicts.add(ok)
+            hoods.append(", ".join(x for x in (p["nb"], boro) if x))
+        hood = " or ".join(hoods)
+        if len(verdicts) == 1:
+            return ("in" if verdicts.pop() else "out"), hood
+        if verdicts:
+            return "unknown", hood
+        if self.where == "anywhere":
+            return "in", ""
+        named = self.bj.bk_names.search(address)            # e.g. "Williamsburg Apex"
+        if named:
+            return "in", f"{named.group(0).title()}, Brooklyn"
+        if self.where == "zones" and self.bj.mn_ex_names.search(address) or \
+                re.search(r"\b(bronx|queens|staten island)\b", " ".join(auto_apply.NAMED.findall(address)), re.I):
+            return "out", ""
+        return "unknown", ""
+
+    def listing_for(self, text):
+        """The website's listing for this unit, if it has one (it shows the income limits)."""
+        def match(listings):
+            return next((x for x in listings if auto_apply.pick_option(
+                x["title"], x["offer"]["rents"], [text], float("inf"))), None)
+        found = match(self.listings)
+        if not found:
+            try:
+                feed = dict(self.site["feed"], max_pages=1)
+                found = match(FEEDS[feed["type"]](self.fetcher, self.site, feed)["listings"])
+            except Exception:
+                pass                          # website is slow or down: speed matters more
+        return found
 
 
-def apply_test(sites, fetcher, tg):
+class FormUsed(Exception):
+    """An application was attempted, so the open form can't be reused."""
+
+
+def apply_test(fetcher, tg):
     """Fill in the form for any live unit, never submit, and send a picture of it."""
     profile, problems = auto_apply.load_profile()
     if problems:
@@ -1184,20 +1246,12 @@ def apply_test(sites, fetcher, tg):
                 + "\n• ".join(esc(x) for x in problems))
         sys.exit("apply-test: the profile secret has problems (details sent on Telegram)")
     sample = profile is None
-    site = next(s for s in sites if s.get("apply"))
-    recs = [r for r in FEEDS[site["feed"]["type"]](fetcher, site, site["feed"])["listings"]
-            if r["apply_url"] and r["offer"]["rents"]]
     form = None
     try:
         form = auto_apply.ResideForm(fetcher.playwright())
-        form.open(recs[0]["apply_url"].split("?")[0])
-        for rec in recs[:10]:
-            option = form.find_unit(rec["title"], rec["offer"]["rents"], float("inf"))
-            if option:
-                break
-        else:
-            raise auto_apply.ApplyError("none of the live units were in the form's list")
-        form.choose(option)
+        form.open(auto_apply.FORM_URL)
+        text = next(t for _, t in form.units() if auto_apply.parse_unit(t))
+        form.choose(form.find(text))
         form.fill(auto_apply.SAMPLE if sample else profile)
         png = form.screenshot()
     except Exception as e:
@@ -1270,7 +1324,7 @@ def main():
     if MODE == "apply-test":
         fetcher = Fetcher()
         try:
-            apply_test(sites, fetcher, tg)
+            apply_test(fetcher, tg)
         finally:
             fetcher.close()
         return
@@ -1312,10 +1366,10 @@ def main():
                 tg.send(listing_message("area_pdf" if pdf else "area", rec, site, now),
                         loud=area_mode == "loud")
 
-    quick = QuickApply([] if report_mode else sites, cfg, state, m, bj, fetcher, tg)
+    form = FormWatch([] if report_mode else sites, cfg, state, bj, fetcher, tg)
     try:
         for site in sites:
-            quick.check()
+            form.check()
             name, url = site["name"], site["url"]
             st = state["sites"].setdefault(name, {})
             migrate(st, site)
@@ -1377,11 +1431,8 @@ def main():
             seen = set(mem.get("seen", []))
             seen_links = set(mem.get("links", []))
 
-            if site.get("apply") and listings and res["how"] == "feed" and not report_mode:
-                try:
-                    apply_to_listings(listings, site, cfg, state, m, bj, fetcher, tg)
-                except Exception as e:        # type only: this log is public
-                    print(f"[{name}] auto-apply error: {type(e).__name__}")
+            if site.get("apply") and listings and res["how"] == "feed":
+                form.listings = listings
 
             # --- what's live now (for the report)
             if report_mode:
@@ -1468,8 +1519,9 @@ def main():
                 for k in [k for k in st["m"] if k != res["method"]][:-1]:
                     st["m"].pop(k)
             save_state(state)   # save as we go, so a crash doesn't repeat alerts
-        quick.finish(started)
+        form.finish(started)
     finally:
+        form.close()
         fetcher.close()
 
     if report_mode:
@@ -1503,7 +1555,8 @@ def main():
 
     save_state(state)
     print(f"Done. {len(sites)} sites, {tg.sent} Telegram messages sent, "
-          f"{bj.lookups} building lookups, {quick.checks} quick rechecks.")
+          f"{bj.lookups} building lookups, "
+          f"{form.checks} form checks ({form.n} units on it).")
     for r in results:
         print(f"  {r['site']['name']:32} {r['status']:5} {r['how']:8} {r['reason']}")
 
