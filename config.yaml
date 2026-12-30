@@ -63,7 +63,7 @@ boujee:
 apply:
   enabled: true
   max_rent: 1200           # only units with rent UNDER this
-  where: zones             # zones = your boujee zones above (no boujee signal needed)
+  where: area              # zones = your boujee zones above (no boujee signal needed)
                            # area = all of Brooklyn/Manhattan    anywhere = every borough
   recheck_seconds: 5       # reread the form's unit list this often
   keep_checking_seconds: 205   # each run keeps rechecking until this long after it started
