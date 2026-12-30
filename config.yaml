@@ -65,6 +65,15 @@ apply:
   max_rent: 1200           # only units with rent UNDER this
   where: area              # zones = your boujee zones above (no boujee signal needed)
                            # area = all of Brooklyn/Manhattan    anywhere = every borough
+  # Never apply here, whatever "where" says (neighborhood names and ZIPs)
+  block_names: [harlem, east harlem, central harlem, west harlem, spanish harlem, el barrio,
+                manhattanville, hamilton heights,
+                upper west side, manhattan valley, lincoln square,
+                east new york, new lots, city line, cypress hills, cypres hills, starrett city, spring creek,
+                coney island, sea gate]
+  block_zips: [10026, 10027, 10029, 10030, 10031, 10035, 10037, 10039,   # Harlem
+               10023, 10024, 10025, 10069,                               # Upper West Side
+               11239, 11224]                                             # Starrett City, Coney Island
   recheck_seconds: 5       # reread the form's unit list this often
   keep_checking_seconds: 205   # each run keeps rechecking until this long after it started
                                # (fits a timer that starts a run every 5 minutes)

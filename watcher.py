@@ -1085,6 +1085,8 @@ class FormWatch:
         self.profile, self.problems = auto_apply.load_profile()
         self.on = bool(self.site and ac.get("enabled") and self.profile is not None and not DRY_RUN)
         self.max_rent, self.where = float(ac.get("max_rent", 0)), str(ac.get("where", "zones")).lower()
+        self.block_names = word_regex(ac.get("block_names") or [])
+        self.block_zips = {str(z) for z in ac.get("block_zips") or []}
         self.every, self.keep_going = float(ac.get("recheck_seconds", 5)), float(ac.get("keep_checking_seconds", 0))
         self.state, self.bj, self.fetcher, self.tg = state, bj, fetcher, tg
         self.memory = state.setdefault("applied", {})
@@ -1141,6 +1143,12 @@ class FormWatch:
         zone, hood = self.locate(unit)
         if zone == "out" or zone == "later":
             return
+        if zone == "unknown":
+            known = self.listing_for(text)
+            if known:
+                zone, hood = self.locate(unit, known["text"])
+                if zone == "out":
+                    return
         info = self.info(unit, hood)
         res = auto_apply.reserved(unit["note"], self.profile) if not self.problems else None
         listing = None if self.problems or res else self.listing_for(text)
@@ -1180,8 +1188,9 @@ class FormWatch:
         return (f"📍 {esc(hood or 'Neighborhood unknown')}\n💵 ${unit['rent']:,.2f} a month\n"
                 f"🏠 {esc(unit['address'] + apt)}\n\n{a(auto_apply.FORM_URL, 'Application form')}")
 
-    def locate(self, unit):
-        """('in' | 'out' | 'unknown' | 'later', 'Neighborhood, Borough')"""
+    def locate(self, unit, hint=""):
+        """('in' | 'out' | 'unknown' | 'later', 'Neighborhood, Borough')
+        hint = the website listing's text, to settle an address that exists in several boroughs."""
         address = unit["address"]
         key = h(address)
         if key not in self.places:
@@ -1196,12 +1205,19 @@ class FormWatch:
                 self.geo_fails[key] = self.geo_fails.get(key, 0) + 1
                 if self.geo_fails[key] < 3:
                     return "later", ""
-        places = self.places.get(key) or {}
+        places = dict(self.places.get(key) or {})
+        if len(places) > 1:                   # the form says "Staten Island" when it means it
+            places.pop("Staten Island", None)
+        said = {x.title() for x in auto_apply.NAMED.findall(hint)} & set(places)
+        if len(places) > 1 and len(said) == 1:
+            places = {b: places[b] for b in said}
         verdicts, hoods = set(), []
         for boro, p in places.items():
             ok = self.bj.zone("", {"borough": boro, "nb": p["nb"], "zip": p["zip"], "cd": 0})[0]
             if self.where == "anywhere" or (self.where == "area" and boro in ("Brooklyn", "Manhattan")):
                 ok = True
+            if self.block_names.search(p["nb"]) or str(p["zip"]) in self.block_zips:
+                ok = False
             verdicts.add(ok)
             hoods.append(", ".join(x for x in (p["nb"], boro) if x))
         hood = " or ".join(hoods)
@@ -1209,6 +1225,8 @@ class FormWatch:
             return ("in" if verdicts.pop() else "out"), hood
         if verdicts:
             return "unknown", hood
+        if self.block_names.search(address):
+            return "out", ""
         if self.where == "anywhere":
             return "in", ""
         named = self.bj.bk_names.search(address)            # e.g. "Williamsburg Apex"

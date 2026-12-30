@@ -127,6 +127,42 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual(ap.find_places("Williamsburg Apex", fake_geo()), {})
 
 
+class BlockTests(unittest.TestCase):
+    def test_blocked_neighborhoods(self):
+        import watcher as w
+        cfg = w.load_yaml("config.yaml")
+        fw = w.FormWatch([], cfg, {}, w.Boujee(cfg, None, {}), None, None)
+
+        def where(boro, nb, zp=""):
+            fw.places[w.h("1 X St")] = {boro: {"nb": nb, "zip": zp}}
+            return fw.locate({"address": "1 X St"})[0]
+        for x in (("Manhattan", "Central Harlem"), ("Manhattan", "East Harlem"), ("Manhattan", "Upper West Side"),
+                  ("Brooklyn", "East New York"), ("Brooklyn", "Coney Island"), ("Manhattan", "", "10027"),
+                  ("Queens", "Astoria")):
+            self.assertEqual(where(*x), "out", x)
+        for x in (("Brooklyn", "Williamsburg"), ("Brooklyn", "Bushwick"), ("Brooklyn", "Bedford-Stuyvesant"),
+                  ("Manhattan", "Upper East Side"), ("Manhattan", "Washington Heights"), ("Brooklyn", "Gravesend")):
+            self.assertEqual(where(*x), "in", x)
+
+
+class SameAddressTests(unittest.TestCase):
+    def test_address_in_several_boroughs(self):
+        import watcher as w
+        cfg = w.load_yaml("config.yaml")
+        fw = w.FormWatch([], cfg, {}, w.Boujee(cfg, None, {}), None, None)
+        fidi, dumbo = {"nb": "Financial District", "zip": "10004"}, {"nb": "DUMBO", "zip": "11201"}
+        si, lic = {"nb": "Stapleton", "zip": "10304"}, {"nb": "Long Island City", "zip": "11106"}
+        key, unit = w.h("25 Water Street"), {"address": "25 Water Street"}
+        fw.places[key] = {"Manhattan": fidi, "Brooklyn": dumbo, "Staten Island": si}
+        self.assertEqual(fw.locate(unit)[0], "in")
+        fw.places[key] = {"Staten Island": si}
+        self.assertEqual(fw.locate(unit)[0], "out")
+        fw.places[key] = {"Manhattan": fidi, "Queens": lic}
+        self.assertEqual(fw.locate(unit)[0], "unknown")
+        self.assertEqual(fw.locate(unit, "A home in Queens"), ("out", "Long Island City, Queens"))
+        self.assertEqual(fw.locate(unit, "Live in Manhattan"), ("in", "Financial District, Manhattan"))
+
+
 class FakeForm:
     gone, ok, boom, submits = False, True, False, 0
 
