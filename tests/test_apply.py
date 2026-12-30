@@ -138,11 +138,59 @@ class BlockTests(unittest.TestCase):
             return fw.locate({"address": "1 X St"})[0]
         for x in (("Manhattan", "Central Harlem"), ("Manhattan", "East Harlem"), ("Manhattan", "Upper West Side"),
                   ("Brooklyn", "East New York"), ("Brooklyn", "Coney Island"), ("Manhattan", "", "10027"),
+                  ("Brooklyn", "Brownsville"), ("Brooklyn", "Canarsie"), ("Brooklyn", "Sheepshead Bay"),
+                  ("Brooklyn", "Bay Ridge"), ("Manhattan", "Washington Heights"), ("Manhattan", "Inwood"),
                   ("Queens", "Astoria")):
             self.assertEqual(where(*x), "out", x)
         for x in (("Brooklyn", "Williamsburg"), ("Brooklyn", "Bushwick"), ("Brooklyn", "Bedford-Stuyvesant"),
-                  ("Manhattan", "Upper East Side"), ("Manhattan", "Washington Heights"), ("Brooklyn", "Gravesend")):
+                  ("Manhattan", "Upper East Side"), ("Manhattan", "Morningside Heights", "10027"), ("Brooklyn", "Gravesend")):
             self.assertEqual(where(*x), "in", x)
+
+
+class DecisionTests(unittest.TestCase):
+    """What happens to one unit, with the real rules and a pretend form."""
+    def decide(self, text, places, listing=None, **me):
+        import watcher as w
+        cfg, sent = w.load_yaml("config.yaml"), []
+        tg = type("T", (), {"send": lambda self, m, loud=True: sent.append(m)})()
+        fw = w.FormWatch([], cfg, {}, w.Boujee(cfg, None, {}), None, tg)
+        fw.profile, fw.problems, fw.listing_for = dict(PROFILE, **me), [], lambda t: listing
+        fw.places[w.h(ap.parse_unit(text)["address"])] = places
+        fw.form, fw.close, save = FakeForm(), lambda: None, w.save_state
+        w.save_state = lambda s: None
+        try:
+            fw.consider("rec1", text)
+            applied = False
+        except w.FormUsed:
+            applied = True
+        finally:
+            w.save_state = save
+        return applied, "\n".join(sent)
+
+    BK = {"Brooklyn": {"nb": "Bushwick", "zip": "11237"}}
+
+    def test_clear_match(self):
+        applied, msg = self.decide("1 X St - Apt 2 - $900 -", self.BK)
+        self.assertTrue(applied)
+        self.assertIn("Bushwick, Brooklyn", msg)
+        self.assertNotIn("Double-check", msg)
+
+    def test_in_doubt_applies(self):
+        two = {"Manhattan": {"nb": "Chelsea", "zip": ""}, "Queens": {"nb": "Astoria", "zip": ""}}
+        for text, places in (("1 X St - Apt 2 - $900 -", {}), ("1 X St - Apt 2 - $900 -", two),
+                             ("1 X St - Apt 2 - $900 - ZZ", self.BK)):
+            applied, msg = self.decide(text, places)
+            self.assertTrue(applied, text)
+            self.assertIn("Double-check", msg)
+
+    def test_clear_no(self):
+        blocked = {"Brooklyn": {"nb": "Canarsie", "zip": "11236"}}
+        self.assertEqual(self.decide("1 X St - Apt 2 - $900 -", blocked), (False, ""))
+        self.assertEqual(self.decide("1 X St - Apt 2 - $1200 -", self.BK), (False, ""))
+        self.assertFalse(self.decide("1 X St - Apt 2 - $900 - MI", self.BK)[0])
+        self.assertFalse(self.decide("1 X St - Apt 2 - $900 - Senior 62+", self.BK)[0])
+        rich = {"text": "", "offer": {"rents": [900], "limits": {1: [90000, 99000]}}}
+        self.assertFalse(self.decide("1 X St - Apt 2 - $900 -", self.BK, rich)[0])
 
 
 class SameAddressTests(unittest.TestCase):

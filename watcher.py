@@ -1151,20 +1151,18 @@ class FormWatch:
                     return
         info = self.info(unit, hood)
         res = auto_apply.reserved(unit["note"], self.profile) if not self.problems else None
-        listing = None if self.problems or res else self.listing_for(text)
-        no = "; ".join(self.problems) or (res and res[1]) or \
+        listing = None if self.problems or (res and res[0] == "no") else self.listing_for(text)
+        no = "; ".join(self.problems) or (res and res[0] == "no" and res[1]) or \
             (listing and auto_apply.eligible(listing["offer"], self.profile, self.max_rent))
-        unsure = zone == "unknown" or (res and res[0] == "unsure")
-        if no or unsure:
+        if no:
             self.memory[t] = {"s": "skipped", "n": 0, "p": self.version}
             save_state(self.state)
-            if unsure and not self.problems and not (res and res[0] == "no"):
-                why = no or "I couldn't tell which neighborhood it's in"
-                self.tg.send(f"❓ <b>Do you want this one?</b> I didn't apply: {esc(why)}.\n"
-                             f"If it's right for you, apply now.\n\n{info}")
-            else:
-                self.tg.send(f"✋ <b>Didn't apply</b>: {esc(no)}\n\n{info}", loud=bool(self.problems))
+            self.tg.send(f"✋ <b>Didn't apply</b>: {esc(no)}\n\n{info}", loud=bool(self.problems))
             return
+        # In doubt, apply, and say what the doubt was
+        doubts = (["I couldn't tell for sure where it is"] if zone == "unknown" else []) + ([res[1]] if res else [])
+        if doubts:
+            info += f"\n\n🤔 Double-check this one: {esc('; '.join(doubts))}."
         first = t not in self.memory
         status, detail = auto_apply.attempt({"key": key, "text": text}, self.profile, self.memory, self.form,
                                             lambda: save_state(self.state))
@@ -1201,7 +1199,7 @@ class FormWatch:
                 return r.json().get("features") or []
             try:
                 self.places[key] = auto_apply.find_places(address, get)
-            except Exception:                 # lookup is down: try again shortly, then ask you
+            except Exception:                 # lookup is down: try again shortly, then apply anyway
                 self.geo_fails[key] = self.geo_fails.get(key, 0) + 1
                 if self.geo_fails[key] < 3:
                     return "later", ""
@@ -1216,7 +1214,7 @@ class FormWatch:
             ok = self.bj.zone("", {"borough": boro, "nb": p["nb"], "zip": p["zip"], "cd": 0})[0]
             if self.where == "anywhere" or (self.where == "area" and boro in ("Brooklyn", "Manhattan")):
                 ok = True
-            if self.block_names.search(p["nb"]) or str(p["zip"]) in self.block_zips:
+            if self.block_names.search(p["nb"]) or (not p["nb"] and str(p["zip"]) in self.block_zips):
                 ok = False
             verdicts.add(ok)
             hoods.append(", ".join(x for x in (p["nb"], boro) if x))
